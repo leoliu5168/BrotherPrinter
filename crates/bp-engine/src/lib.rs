@@ -559,3 +559,6 @@ pub(crate) fn file_error(path: &Path, e: &std::io::Error) -> AppError {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     AppError::new(ErrorCode::FileAccess, format!("{name}: {e}"))
 }
+
+#[cfg(test)]
+mod tests;
