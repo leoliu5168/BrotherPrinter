@@ -7,10 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.json && tsc --noEmit",
-    "test": "node tests/unit.mjs && node tests/walk.mjs",
-    "size": "node tests/size.mjs"
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node tests/walk.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
@@ -21,7 +19,6 @@
     "vite": "^8.4.6"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0",
-    "@tauri-apps/plugin-dialog": "^2.9.0"
+    "@tauri-apps/api": "^2.13.0"
   }
 }

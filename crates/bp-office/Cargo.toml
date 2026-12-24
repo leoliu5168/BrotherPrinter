@@ -6,6 +6,11 @@ license.workspace = true
 
 [dependencies]
 bp-types.workspace = true
+comemo = "0.5"
+encoding_rs = "0.8"
+office2pdf = { version = "0.12", default-features = false }
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
