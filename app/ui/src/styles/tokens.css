@@ -1,0 +1,180 @@
+/*
+ * Design tokens. The palette is taken from the machine itself:
+ *   body  - the off-white housing      -> content surfaces
+ *   panel - the black control panel    -> navigation and status line
+ *   go    - the green Start key        -> the one accent: "this starts something"
+ *   lamp  - the lime Wi-Fi lamp        -> tiny "alive" marks on black only
+ * Amber and red are reserved for "look at this" and "stopped".
+ *
+ * Rhythm: 8 px (--s1 is the half step). Motion: 120 / 180 / 240 ms, transform and opacity only.
+ */
+:root {
+  color-scheme: light;
+
+  /* surfaces */
+  --ground: #e4e8e7;
+  --body: #f6f7f6;
+  --paper: #ffffff;
+  --field: #ffffff;
+  --hover: rgb(22 30 30 / 6%);
+  --line: rgb(22 30 30 / 13%);
+  --line-strong: rgb(22 30 30 / 46%);
+
+  /* ink */
+  --ink: #161b1c;
+  --ink-2: #465052;
+  --ink-3: #5c6769;
+
+  /* black panel */
+  --panel: #1e2223;
+  --panel-raised: #2e3435;
+  --panel-line: rgb(255 255 255 / 12%);
+  --panel-ink: #eef2f1;
+  --panel-ink-2: #a9b4b3;
+
+  /* accent */
+  --go: #0a7549;
+  --go-press: #075c39;
+  --go-ink: #ffffff;
+  --go-text: #0a6e45;
+  --go-soft: #d5eadf;
+
+  /* semantics */
+  --lamp: #a4ea43;
+  --amber: #e8940c;
+  --amber-text: #804a00;
+  --amber-soft: #fbeacb;
+  --red: #c5281c;
+  --red-text: #a81f15;
+  --red-soft: #f9dfdb;
+  --focus: #0a6bd1;
+
+  /* the drawn machine */
+  --m-body: #fcfdfc;
+  --m-body-2: #e9eceb;
+  --m-body-3: #d3d8d7;
+  --m-edge: #b3bab9;
+  --m-black: #25292a;
+  --m-black-2: #181b1c;
+  --m-black-3: #3a4042;
+  --m-key: #0f1112;
+  --m-paper: #ffffff;
+  --m-paper-ink: #aab3b2;
+  --m-paper-edge: #bcc4c3;
+  --m-tray: #a9b0af;
+  --m-tray-2: #8b9392;
+  --m-lcd: #c9d5cd;
+  --m-lcd-dim: #98a29e;
+  --m-lcd-ink: #1d2b27;
+  --m-shadow: rgb(20 30 30 / 26%);
+
+  /* type */
+  --font: 'Segoe UI Variable Text', 'Segoe UI', Roboto, 'Microsoft JhengHei UI', 'Noto Sans TC', 'PingFang TC',
+    'Noto Sans CJK TC', sans-serif;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI', Roboto, 'Microsoft JhengHei UI', 'Noto Sans TC',
+    'PingFang TC', 'Noto Sans CJK TC', sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'Roboto Mono', monospace;
+  --t-xs: 12px;
+  --t-sm: 13px;
+  --t-md: 15px;
+  --t-lg: 17px;
+  --t-xl: 21px;
+  --t-2xl: 32px;
+
+  /* rhythm */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  /* shape */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 16px;
+  --tap: 44px;
+
+  /* depth: only things that really float have a shadow */
+  --shadow-page: 0 1px 2px rgb(20 30 30 / 18%), 0 10px 28px rgb(20 30 30 / 14%);
+  --shadow-float: 0 2px 6px rgb(20 30 30 / 16%), 0 16px 48px rgb(20 30 30 / 22%);
+
+  /* motion */
+  --fast: 120ms;
+  --mid: 180ms;
+  --slow: 240ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* frame */
+  --rail: 88px;
+  --strip: 56px;
+  --tabs: 0px;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --gutter: 32px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --ground: #161a1b;
+  --body: #1d2223;
+  --paper: #272d2e;
+  --field: #171b1c;
+  --hover: rgb(255 255 255 / 7%);
+  --line: rgb(255 255 255 / 12%);
+  --line-strong: rgb(255 255 255 / 42%);
+
+  --ink: #eef2f1;
+  --ink-2: #b9c3c2;
+  --ink-3: #98a4a3;
+
+  --panel: #0f1213;
+  --panel-raised: #262c2d;
+  --panel-line: rgb(255 255 255 / 10%);
+
+  --go: #45c088;
+  --go-press: #35a875;
+  --go-ink: #04200f;
+  --go-text: #62d29e;
+  --go-soft: #1b3d2e;
+
+  --amber: #f0a934;
+  --amber-text: #f5bd62;
+  --amber-soft: #3d2f17;
+  --red: #ee6a5c;
+  --red-text: #ff9b8f;
+  --red-soft: #452420;
+  --focus: #7ab8ff;
+
+  --m-body: #dfe4e3;
+  --m-body-2: #c6cdcc;
+  --m-body-3: #a6afae;
+  --m-edge: #7f8988;
+  --m-black: #2e3435;
+  --m-black-2: #1c2021;
+  --m-black-3: #4b5355;
+  --m-key: #101314;
+  --m-paper: #f3f6f5;
+  --m-paper-ink: #9da7a6;
+  --m-paper-edge: #8f9998;
+  --m-tray: #8c9594;
+  --m-tray-2: #6c7574;
+  --m-shadow: rgb(0 0 0 / 55%);
+
+  --shadow-page: 0 1px 2px rgb(0 0 0 / 50%), 0 10px 28px rgb(0 0 0 / 38%);
+  --shadow-float: 0 2px 6px rgb(0 0 0 / 50%), 0 16px 48px rgb(0 0 0 / 56%);
+}
+
+@media (max-width: 719.98px) {
+  :root {
+    --t-md: 16px;
+    --t-sm: 14px;
+    --t-2xl: 27px;
+    --tap: 48px;
+    --gutter: 20px;
+    --rail: 0px;
+    --tabs: 60px;
+  }
+}

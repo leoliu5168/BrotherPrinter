@@ -18,11 +18,8 @@ fn rig() -> Rig {
     static N: AtomicU32 = AtomicU32::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("bp-engine-rig-{}-{n}", std::process::id()));
-    let (engine, events) = Engine::new(EngineConfig {
-        cache_dir: dir.join("cache"),
-        config_dir: dir.join("config"),
-        ports: Ports::default(),
-    });
+    let (engine, events) =
+        Engine::new(EngineConfig { cache_dir: dir.join("cache"), config_dir: dir.join("config"), ports: Ports::default() });
     Rig { engine, events, dir }
 }
 
@@ -162,11 +159,8 @@ async fn dropping_the_last_handle_stops_the_background_work() {
     let mut rig = rig();
     let second = rig.engine.clone();
     let shutdown = rig.engine.inner.shutdown.clone();
-    let (engine, _) = Engine::new(EngineConfig {
-        cache_dir: rig.dir.join("c2"),
-        config_dir: rig.dir.join("d2"),
-        ports: Ports::default(),
-    });
+    let (engine, _) =
+        Engine::new(EngineConfig { cache_dir: rig.dir.join("c2"), config_dir: rig.dir.join("d2"), ports: Ports::default() });
     rig.engine = engine;
     assert!(!shutdown.is_cancelled());
     drop(second);

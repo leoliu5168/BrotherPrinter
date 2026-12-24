@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Foreground layer of the adaptive icon: a printer whose output sheet carries a lightning bolt. -->
+  <defs>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc93c"/>
+      <stop offset="1" stop-color="#ff9a1f"/>
+    </linearGradient>
+  </defs>
+  <!-- paper going in -->
+  <path d="M340 196h344a28 28 0 0 1 28 28v150H312V224a28 28 0 0 1 28-28z" fill="#dff5f3"/>
+  <!-- body -->
+  <rect x="196" y="350" width="632" height="318" rx="72" fill="#ffffff"/>
+  <circle cx="742" cy="436" r="26" fill="#1fb6a6"/>
+  <!-- output slot -->
+  <rect x="284" y="516" width="456" height="40" rx="20" fill="#0d3f8f"/>
+  <!-- sheet coming out -->
+  <path d="M320 536h384v276a36 36 0 0 1-36 36H356a36 36 0 0 1-36-36z" fill="#f4fbff"/>
+  <path d="M320 536h384v26H320z" fill="#0d3f8f" opacity=".18"/>
+  <!-- bolt -->
+  <path d="M546 574 416 724a10 10 0 0 0 8 17h74l-26 80c-3 11 10 19 18 10l130-150a10 10 0 0 0-8-17h-74l26-80c3-11-10-19-18-10z" fill="url(#bolt)"/>
+</svg>

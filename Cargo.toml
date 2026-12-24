@@ -27,3 +27,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# Image and PDF code is unusably slow without optimisation; ours stays quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

@@ -55,7 +55,14 @@ pub async fn export_pages(_pages: &[ScannedPage], _format: ExportFormat, _dest: 
 }
 
 /// Network-side checks. Each `CheckId` is reported `Running` first, then with its outcome.
-pub async fn network_checks(_saved: Option<Printer>, _host_ip: Option<IpAddr>, _ports: Ports, _out: mpsc::Sender<CheckResult>, _cancel: CancellationToken) {}
+pub async fn network_checks(
+    _saved: Option<Printer>,
+    _host_ip: Option<IpAddr>,
+    _ports: Ports,
+    _out: mpsc::Sender<CheckResult>,
+    _cancel: CancellationToken,
+) {
+}
 
 /// Plain-text technical dump (SNMP values, port results, scan handshake bytes) for the report.
 pub async fn capture_report(_ip: IpAddr, _ports: Ports) -> String {

@@ -207,10 +207,7 @@ fn turn(src: Pixels, orientation: u8) -> Pixels {
 }
 
 pub fn thumbnail(path: &Path, max_px: u32) -> Result<Vec<u8>> {
-    let orientation = File::open(path)
-        .and_then(|mut f| read_orientation(&mut f))
-        .map_err(|e| file_error(path, &e))?
-        .unwrap_or(1);
+    let orientation = File::open(path).and_then(|mut f| read_orientation(&mut f)).map_err(|e| file_error(path, &e))?.unwrap_or(1);
     let image = turn(shrink(decode(path, Some(max_px))?, max_px as usize), orientation);
     let color = if image.channels == 1 { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
     let mut out = Vec::with_capacity(64 * 1024);
@@ -245,14 +242,17 @@ mod tests {
         let mut px = Vec::new();
         for y in 0..20 {
             for x in 0..40 {
-                px.push(if x < 8 && y < 8 { 128 } else if x < 20 { 0 } else { 255 });
+                px.push(if x < 8 && y < 8 {
+                    128
+                } else if x < 20 {
+                    0
+                } else {
+                    255
+                });
             }
         }
         let path = dir.join("sample.jpg");
-        jpeg_encoder::Encoder::new_file(&path, 95)
-            .unwrap()
-            .encode(&px, 40, 20, jpeg_encoder::ColorType::Luma)
-            .unwrap();
+        jpeg_encoder::Encoder::new_file(&path, 95).unwrap().encode(&px, 40, 20, jpeg_encoder::ColorType::Luma).unwrap();
         path
     }
 
@@ -298,10 +298,13 @@ mod tests {
         assert!(near(px[36 * w + 3], 128));
 
         rotate_clockwise(&path).unwrap();
-        assert_eq!(open(&thumbnail(&path, 100).unwrap()), open(&{
-            let p = sample(&temp("fresh"));
-            thumbnail(&p, 100).unwrap()
-        }));
+        assert_eq!(
+            open(&thumbnail(&path, 100).unwrap()),
+            open(&{
+                let p = sample(&temp("fresh"));
+                thumbnail(&p, 100).unwrap()
+            })
+        );
         // Pixel data is untouched: the original stream follows the tag byte for byte.
         let turned = std::fs::read(&path).unwrap();
         assert_eq!(turned[SOI + EXIF.len()..], original[SOI..]);

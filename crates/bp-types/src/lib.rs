@@ -39,10 +39,16 @@ pub enum DiscoverySource {
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum DiscoveryEvent {
     /// A printer was found, or more became known about one already reported (same `id`).
-    Found { printer: Printer },
+    Found {
+        printer: Printer,
+    },
     /// 0.0..=1.0
-    Progress { progress: f32 },
-    Done { count: usize },
+    Progress {
+        progress: f32,
+    },
+    Done {
+        count: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
