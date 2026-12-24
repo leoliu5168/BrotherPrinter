@@ -15,7 +15,6 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-if-addrs = "0.13"
 jpeg-decoder = { version = "0.3", default-features = false }
 jpeg-encoder = "0.6"
 

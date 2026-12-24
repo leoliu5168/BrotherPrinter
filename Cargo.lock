@@ -56,7 +56,6 @@ dependencies = [
  "bp-print",
  "bp-types",
  "bp-windows",
- "if-addrs",
  "jpeg-decoder",
  "jpeg-encoder",
  "printer-sim",
@@ -72,6 +71,11 @@ name = "bp-net"
 version = "0.1.0"
 dependencies = [
  "bp-types",
+ "if-addrs",
+ "jpeg-decoder",
+ "jpeg-encoder",
+ "png",
+ "printer-sim",
  "tokio",
  "tokio-util",
  "tracing",
@@ -684,10 +688,9 @@ dependencies = [
 name = "printer-sim"
 version = "0.1.0"
 dependencies = [
- "bp-types",
+ "jpeg-encoder",
  "tokio",
  "tokio-util",
- "tracing",
 ]
 
 [[package]]

@@ -275,8 +275,8 @@ impl Engine {
 
     pub async fn export_scan(&self, page_ids: &[String], format: ExportFormat, dest: &Path) -> Result<PathBuf> {
         let pages = self.inner.pages.get_all(page_ids)?;
-        bp_net::export_pages(&pages, format, dest).await?;
-        Ok(dest.to_path_buf())
+        let written = bp_net::export_pages(&pages, format, dest).await?;
+        Ok(written.into_iter().next().unwrap_or_else(|| dest.to_path_buf()))
     }
 
     // ------------------------------------------- diagnostics and setup ---
@@ -536,12 +536,13 @@ impl Inner {
         let mut out = String::new();
         let _ = writeln!(out, "SwiftPrint {} report", env!("CARGO_PKG_VERSION"));
         let _ = writeln!(out, "os: {} {}", std::env::consts::OS, std::env::consts::ARCH);
-        let _ = writeln!(out, "network: {:?}", self.network_info().await);
+        let network = self.network_info().await;
+        let _ = writeln!(out, "network: {network:?}");
         match self.settings.get().printer {
             Some(p) => {
                 let _ = writeln!(out, "printer: {} at {}", p.model, p.ip);
                 let _ = writeln!(out, "status: {:?}", lock(&self.status));
-                out.push_str(&bp_net::capture_report(p.ip, self.ports).await);
+                out.push_str(&bp_net::capture_report(p.ip, self.ports, network.host.ssid.as_deref()).await);
             }
             None => out.push_str("printer: none selected\n"),
         }

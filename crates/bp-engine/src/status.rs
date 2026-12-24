@@ -54,26 +54,6 @@ pub fn host_ip(target: Option<IpAddr>) -> Option<IpAddr> {
     socket.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
 }
 
-/// Uses the real netmask. None when no interface information is available.
-pub fn same_subnet(printer: IpAddr) -> Option<bool> {
-    let IpAddr::V4(printer) = printer else { return None };
-    let interfaces = if_addrs::get_if_addrs().ok()?;
-    let mut seen = false;
-    for i in interfaces {
-        if let if_addrs::IfAddr::V4(v4) = i.addr {
-            if v4.ip.is_loopback() && !printer.is_loopback() {
-                continue;
-            }
-            seen = true;
-            let mask = u32::from(v4.netmask);
-            if mask != 0 && u32::from(v4.ip) & mask == u32::from(printer) & mask {
-                return Some(true);
-            }
-        }
-    }
-    seen.then_some(false)
-}
-
 impl Inner {
     /// Returns how long to wait before asking again.
     async fn poll_once(&self) -> Duration {
@@ -115,7 +95,7 @@ impl Inner {
             host.ip = host_ip(printer.as_ref().map(|p| p.ip));
         }
         NetworkInfo {
-            same_subnet: printer.and_then(|p| same_subnet(p.ip)),
+            same_subnet: printer.and_then(|p| bp_net::same_subnet(p.ip)),
             printer: printer_link,
             host,
             host_ssid_needs_permission: needs_permission,
