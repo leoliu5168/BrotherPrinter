@@ -217,9 +217,34 @@ pub struct PrintRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentInfo {
+    /// What to preview and print: the file itself, or the PDF an Office file was converted to.
     pub path: PathBuf,
+    /// The file the user picked.
+    pub source_path: PathBuf,
     pub title: String,
     pub pages: u32,
+    pub kind: DocumentKind,
+    pub fidelity: Fidelity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentKind {
+    Pdf,
+    Image,
+    Word,
+    PowerPoint,
+    Excel,
+    Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Fidelity {
+    /// PDF, image, or laid out by the real Office program.
+    Exact,
+    /// Laid out by the built-in converter: fonts and line breaks may differ.
+    Approximate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

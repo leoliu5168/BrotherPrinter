@@ -21,6 +21,7 @@
 | `crates/bp-net` | 探索、SNMP 狀態、喚醒、54921 掃描、網路檢查 |
 | `crates/printer-sim` | 模擬印表機（測試用，可注入故障） |
 | `crates/bp-windows` | 佇列、驅動、連接埠、WIA、本機 Wi-Fi |
+| `crates/bp-office` | Word/PowerPoint/Excel/純文字 → PDF（內建轉檔，所有平台） |
 | `crates/bp-engine` | 工作管理、影印（掃描+列印）、狀態輪詢 |
 | `app/src-tauri` | Tauri 殼：指令、事件、安裝程式 |
 | `app/ui` | Svelte 5 + Vite + TypeScript |
@@ -38,7 +39,8 @@
 | `select_printer` | `{printer}` | – |
 | `refresh_status` | – | –（結果走事件） |
 | `get_network_info` | – | `NetworkInfo` |
-| `document_info` | `{path}` | `DocumentInfo` |
+| `document_info` | `{path}` | `DocumentInfo`（Office 檔會先轉 PDF，可能要數秒；之後預覽與列印都用回傳的 `path`） |
+| `cancel_document` | – | –（取消進行中的 `document_info`） |
 | `document_preview` | `{path, page, maxPx}` | `ArrayBuffer` PNG |
 | `start_print` / `start_scan` / `start_copy` | `{request}` | job id `string` |
 | `cancel_job` | `{id}` | – |
@@ -99,3 +101,13 @@ PJL 標頭 + `ESC *b1030m` 壓縮點陣（DeviceID 的 `CMD:PJL,XL2HB`）。格�
   超過預期時間要換成說明原因的文字，不能只是一直轉圈。
 - 動畫只用 transform/opacity；遵守 `prefers-reduced-motion`；頁面不可見就停。
 - 縮圖按需載入，離開畫面就 `revokeObjectURL`。
+
+## 檔案與系統列印（使用者需求）
+
+- 介面可載入 PDF、JPG/PNG/WebP/BMP、Word（docx/doc）、PowerPoint（pptx/ppt）、Excel（xlsx/xls）、txt，
+  全部可預覽與選擇規格（紙張、份數、頁面範圍、品質、縮放、濃淡）。
+- Office 檔轉檔順序：(1) Windows 上已安裝的 Microsoft Office（COM 匯出 PDF，`Fidelity::Exact`，由 `bp-windows` 提供）；
+  (2) 內建轉檔 `bp-office`（`Fidelity::Approximate`，UI 要用一句話說明版面可能略有差異）。
+  舊格式 doc/ppt/xls 若無法轉，回 `UnsupportedFile`，UI 說明可另存為 docx/pptx/xlsx 或 PDF。
+- 其他程式直接按「列印」：Windows 靠一鍵安裝建立的系統印表機；
+  Android 靠本 App 註冊的 `PrintService`，由 Word/PowerPoint/Chrome 自己排版後交給我們印（最準）。
