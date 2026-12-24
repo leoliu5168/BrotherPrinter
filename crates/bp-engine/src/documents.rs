@@ -1,0 +1,87 @@
+//! Turns whatever the user opened into something `bp-print` can preview and print.
+use crate::{blocking, file_error, lock};
+use bp_types::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+/// A converted copy is reused only while the source is unchanged.
+type Key = (PathBuf, u64, Option<SystemTime>);
+
+pub struct Documents {
+    dir: PathBuf,
+    next: AtomicU64,
+    converted: Mutex<HashMap<Key, (PathBuf, Fidelity)>>,
+    running: Mutex<Option<CancellationToken>>,
+}
+
+impl Documents {
+    pub fn new(dir: PathBuf) -> Self {
+        let _ = std::fs::remove_dir_all(&dir);
+        Self { dir, next: AtomicU64::new(0), converted: Mutex::default(), running: Mutex::default() }
+    }
+
+    pub fn cancel(&self) {
+        if let Some(token) = lock(&self.running).take() {
+            token.cancel();
+        }
+    }
+
+    /// Opening another document cancels the one still being converted.
+    pub async fn open(&self, path: &Path) -> Result<DocumentInfo> {
+        let cancel = CancellationToken::new();
+        if let Some(old) = lock(&self.running).replace(cancel.clone()) {
+            old.cancel();
+        }
+        tokio::select! {
+            result = self.load(path, &cancel) => result,
+            _ = cancel.cancelled() => Err(AppError::cancelled()),
+        }
+    }
+
+    async fn load(&self, path: &Path, cancel: &CancellationToken) -> Result<DocumentInfo> {
+        let meta = tokio::fs::metadata(path).await.map_err(|e| file_error(path, &e))?;
+        let source = path.to_path_buf();
+        let kind = blocking(move || bp_office::detect(&source)).await?;
+        if matches!(kind, DocumentKind::Pdf | DocumentKind::Image) {
+            return bp_print::document_info(path).await;
+        }
+
+        let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+        let cached = lock(&self.converted).get(&key).cloned();
+        let (pdf, fidelity) = match cached {
+            Some(hit) => hit,
+            None => {
+                let fresh = self.convert(path, kind, cancel).await?;
+                lock(&self.converted).insert(key, fresh.clone());
+                fresh
+            }
+        };
+        let info = bp_print::document_info(&pdf).await?;
+        Ok(DocumentInfo {
+            source_path: path.to_path_buf(),
+            title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            kind,
+            fidelity,
+            ..info
+        })
+    }
+
+    async fn convert(&self, path: &Path, kind: DocumentKind, cancel: &CancellationToken) -> Result<(PathBuf, Fidelity)> {
+        tokio::fs::create_dir_all(&self.dir).await.map_err(|e| file_error(&self.dir, &e))?;
+        let pdf = self.dir.join(format!("{}.pdf", self.next.fetch_add(1, Ordering::Relaxed)));
+
+        if bp_windows::office_available(kind) {
+            match bp_windows::office_to_pdf(path, kind, &pdf, cancel.clone()).await {
+                Ok(()) => return Ok((pdf, Fidelity::Exact)),
+                // These would end the same way with any converter.
+                Err(e) if matches!(e.code, ErrorCode::Cancelled | ErrorCode::PasswordProtected) => return Err(e),
+                Err(e) => tracing::warn!("Office could not export the file, using the built-in converter: {e}"),
+            }
+        }
+        bp_office::convert_to_pdf(path, kind, &pdf, cancel.clone()).await?;
+        Ok((pdf, Fidelity::Approximate))
+    }
+}

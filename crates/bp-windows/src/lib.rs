@@ -27,3 +27,13 @@ pub async fn run_setup(_req: &SetupRequest, _out: mpsc::Sender<SetupStep>, _ctx:
 pub async fn wia_scan(_ip: IpAddr, _req: &ScanRequest, _out_dir: &Path, _ctx: &JobCtx) -> Result<Vec<ScannedPage>> {
     Err(AppError::new(ErrorCode::NotSupportedHere, "stub"))
 }
+
+/// Whether Microsoft Office can export this kind of document. Fast: registry only.
+pub fn office_available(_kind: DocumentKind) -> bool {
+    false
+}
+
+/// Export through the installed Office. Never touches documents the user has open.
+pub async fn office_to_pdf(_src: &Path, _kind: DocumentKind, _out_pdf: &Path, _cancel: CancellationToken) -> Result<()> {
+    Err(AppError::new(ErrorCode::NotSupportedHere, "stub"))
+}
