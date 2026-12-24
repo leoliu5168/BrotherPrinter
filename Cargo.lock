@@ -28,6 +28,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bp-office"
+version = "0.1.0"
+dependencies = [
+ "bp-types",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "bp-print"
 version = "0.1.0"
 dependencies = [

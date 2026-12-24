@@ -59,8 +59,8 @@
 ## 協定筆記
 
 ### 列印（TCP 9100）
-PJL 標頭 + `ESC *b1030m` 壓縮點陣（DeviceID 的 `CMD:PJL,XL2HB`）。格式源自 brlaser（GPL-2.0-or-later），
-因此整個專案採 GPL-2.0-or-later。
+PJL 標頭 + `ESC *b1030m` 壓縮點陣（DeviceID 的 `CMD:PJL,XL2HB`）。格式與編碼器源自 brlaser（GPL-2.0-or-later）。
+另外用到 Apache-2.0 的套件（與 GPLv2 不相容、與 GPLv3 相容），因此整個專案採 **GPL-3.0-or-later**。
 
 ### 狀態（SNMP v1/v2c, UDP 161, community `public`）
 - `1.3.6.1.4.1.2435.2.3.9.1.1.7.0` DeviceID（`MFG:..;CMD:..;MDL:..`）
