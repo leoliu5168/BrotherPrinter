@@ -8,6 +8,7 @@ import type {
   AppInfo,
   CheckId,
   CheckResult,
+  CopySettings,
   DocumentInfo,
   JobUpdate,
   NetworkInfo,
@@ -18,6 +19,7 @@ import type {
   Settings,
   SetupStep,
   SetupStepId,
+  Sides,
 } from './types';
 
 export type Screen = 'home' | 'print' | 'copy' | 'scan' | 'setup' | 'settings';
@@ -78,13 +80,32 @@ class Store {
   docs = $state<OpenDoc[]>([]);
   current = $state(0);
   options = $state<PrintOptions>(defaultOptions());
+  /** For printing documents. Never remembered: one side unless asked for. */
+  sides = $state<Sides>('one');
   pages = $state<ScannedPage[]>([]);
   /** Resolution asked for with the latest scan. */
   askedDpi = 0;
   /** Pages that have been saved or shared as they are. */
   kept = new SvelteSet<string>();
-  /** A long print in portions: what is left, and how many portions there were. */
-  batch = $state<{ left: Batch[]; total: number } | null>(null);
+  /** Printing on both sides, one stack after the other: what is left. */
+  batch = $state<{
+    left: Batch[];
+    /** What has gone out so far, and the jobs of the latest portion. */
+    sent: Batch[];
+    jobs: string[];
+    failed: boolean;
+    /** Shows how the paper goes back. */
+    ask: boolean;
+  } | null>(null);
+  /** A two-sided copy: the step that runs, or that waits for the user. */
+  copying = $state<{
+    step: 'front' | 'back' | 'finish';
+    job: string | null;
+    failed: boolean;
+    ask: boolean;
+    request: CopySettings;
+    over: 'long' | 'short';
+  } | null>(null);
   /** Bumped when a page's picture changes under the same id. */
   revision = new SvelteMap<string, number>();
 
@@ -188,6 +209,7 @@ class Store {
       this.jobs = [...this.jobs.filter((j) => !isFinal(j)), view];
     }
     if (isFinal(update)) {
+      this.#settle(update);
       if (update.kind === 'scan' && update.scanned.length) {
         this.pages.push(...update.scanned);
         const dpi = update.scanned[0]!.dpi;
@@ -338,14 +360,95 @@ class Store {
     this.batch = null;
   }
 
+  // ----------------------------------------------------------- both sides ---
+
+  startBatch(left: Batch[]) {
+    this.batch = { left, sent: [], jobs: [], failed: false, ask: false };
+  }
+  batchSent(jobs: string[]) {
+    const b = this.batch;
+    if (!b) return;
+    const portion = b.left.shift()!;
+    b.sent.push(portion);
+    Object.assign(b, { jobs, failed: false, ask: false });
+    // The second side stays until it is on the paper: it may have to be printed again.
+    if (!b.left.length && !portion.reload) this.batch = null;
+    else this.jobs.filter((j) => isFinal(j)).forEach((j) => this.#settle(j));
+  }
+  /** After a jam: both sides of that stack again, on new paper. */
+  redoBatch() {
+    const b = this.batch;
+    if (!b) return;
+    b.left.unshift(...b.sent.splice(b.sent.at(-1)?.reload ? -2 : -1));
+    Object.assign(b, { jobs: [], failed: false });
+  }
+
+  async startCopy(request: CopySettings, sides: Sides) {
+    if (sides === 'one') return void (await this.run(this.api.startCopy({ ...request, side: 'single', turned: false })));
+    this.copying = { step: 'front', job: null, failed: false, ask: false, request, over: sides };
+    await this.copyStep();
+  }
+  async copyStep() {
+    const c = this.copying;
+    if (!c || c.job) return;
+    c.ask = false;
+    const request = { ...$state.snapshot(c.request), side: c.step, turned: c.step === 'back' && c.over === 'long' };
+    const id = await this.run(this.api.startCopy(request));
+    if (this.copying !== c) return;
+    if (!id) {
+      if (c.step === 'front') this.copying = null;
+      else c.failed = true;
+      return;
+    }
+    Object.assign(c, { job: id, failed: false });
+    // It may have been quicker than its own number.
+    const known = this.jobs.find((j) => j.id === id);
+    if (known && isFinal(known)) this.#settle(known);
+  }
+
+  /** A job is over: what does the user have to do now? */
+  #settle(j: JobUpdate) {
+    const well = j.phase === 'done';
+    const b = this.batch;
+    if (b?.jobs.includes(j.id)) {
+      if (!well) b.failed = true;
+      else if (b.left[0]?.reload) b.ask = true;
+      else if (!b.left.length) this.batch = null;
+    }
+    const c = this.copying;
+    if (c?.job === j.id) {
+      c.job = null;
+      if (!well) {
+        // Without a front there is nothing to go on with.
+        if (c.step === 'front') this.copying = null;
+        else c.failed = true;
+      } else if (c.step === 'finish') this.copying = null;
+      else Object.assign(c, { step: c.step === 'front' ? 'back' : 'finish', ask: true });
+    }
+  }
+
   // -------------------------------------------------------- scanned pages ---
 
   /** Pages that are neither saved nor shared yet. */
   unsaved = $derived(this.pages.filter((p) => !this.kept.has(p.id)).length);
 
+  /** Taken out by the user, with the place where each was. They come back until everything is cleared. */
+  dropped = $state<{ page: ScannedPage; at: number }[]>([]);
+  dropPages(ids: string[]) {
+    const gone = new Set(ids);
+    // From the end, so that each place counts what was still there.
+    for (let i = this.pages.length - 1; i >= 0; i--) {
+      if (gone.has(this.pages[i]!.id)) this.dropped.push({ page: this.pages.splice(i, 1)[0]!, at: i });
+    }
+  }
+  restorePages() {
+    for (const { page, at } of this.dropped.splice(0).reverse()) this.pages.splice(Math.min(at, this.pages.length), 0, page);
+  }
+
   async clearPages() {
-    const ids = this.pages.map((p) => p.id);
+    const ids = [...this.pages, ...this.dropped.map((d) => d.page)].map((p) => p.id);
     this.pages = [];
+    this.dropped = [];
     this.kept.clear();
     for (const id of ids) await this.api.deletePage(id).catch(() => {});
   }

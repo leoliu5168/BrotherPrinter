@@ -1,7 +1,7 @@
 //! Render on one thread, send from another, with a small bounded queue in between: the first
 //! strip is on its way to the printer a few milliseconds after the job starts, and memory does
 //! not depend on the number of pages.
-use crate::document::{strips, Document, Layout, Placement, Sheet};
+use crate::document::{strips, Blank, Document, Layout, Placement, Sheet, Strips};
 use crate::halftone::{Levels, Screen};
 use crate::hbp;
 use bp_types::*;
@@ -25,8 +25,10 @@ pub struct Plan {
     pub paper: PaperSize,
     pub quality: PrintQuality,
     pub copies: u16,
-    /// 1-based, in print order.
+    /// 1-based, in print order; 0 is an empty side.
     pub pages: Vec<u32>,
+    /// All of them upside down.
+    pub turned: bool,
     pub placement: Placement,
     pub darkness: i8,
     pub levels: Levels,
@@ -252,15 +254,28 @@ fn render(mut document: Document, plan: &Plan, tx: &mpsc::Sender<Result<Chunk>>)
     let mut bits = vec![0u8; sheet.stride * hbp::LINES_PER_BAND];
     for nth in 0..total {
         let page = plan.pages[nth as usize % plan.pages.len()];
-        let layout = Layout::new(&document, page, &sheet, plan.placement)?;
-        let mut source = strips(&mut document, page, layout, sheet.width, true);
+        let mut source: Box<dyn Strips> = if page == 0 {
+            Box::new(Blank)
+        } else {
+            let mut layout = Layout::new(&document, page, &sheet, plan.placement)?;
+            if plan.turned && !matches!(plan.placement, Placement::Fit) {
+                layout.meet_the_front(&sheet);
+            }
+            strips(&mut document, page, layout, sheet.width, true)
+        };
         bytes.extend_from_slice(hbp::PAGE_START);
         let mut top = 0;
         while top < sheet.height {
             let lines = source.preferred_lines().min(sheet.height - top);
             debug_assert!(source.preferred_lines().is_multiple_of(hbp::LINES_PER_BAND));
             gray.resize(lines * sheet.width, 255);
-            source.render(top, &mut gray);
+            if plan.turned {
+                // The last lines first, each from its end.
+                source.render(sheet.height - top - lines, &mut gray);
+                gray.reverse();
+            } else {
+                source.render(top, &mut gray);
+            }
             for (b, band) in gray.chunks(sheet.width * hbp::LINES_PER_BAND).enumerate() {
                 let rows = band.len() / sheet.width;
                 let y = top + b * hbp::LINES_PER_BAND;

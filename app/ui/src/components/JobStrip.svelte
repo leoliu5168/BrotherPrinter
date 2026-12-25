@@ -1,13 +1,31 @@
 <!-- What the machine is doing for us right now. Stays out of the way and never blocks anything. -->
 <script lang="ts">
-  import { errorCopy, jobKindCopy, jobLine, jobTitle, stepsOf } from '../lib/copy';
+  import { copyStepCopy, errorCopy, jobKindCopy, jobLine, jobTitle, stepsOf } from '../lib/copy';
   import { app, isFinal } from '../lib/store.svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
-  const job = $derived(app.shown);
+  /** inside: part of the dock with the start key. There the screen itself tells some of it. */
+  let { inside = false }: { inside?: boolean } = $props();
+
+  const told = $derived(inside && !!app.shown && isFinal(app.shown) && app.shown.phase !== 'failed' && (app.shown.kind === 'scan' || !!app.batch || !!app.copying));
+  const job = $derived(told ? null : app.shown);
   const seconds = $derived(job ? Math.max(0, (app.now - job.since) / 1000) : 0);
   const queued = $derived(app.active.filter((j) => j.id !== job?.id).length);
-  const title = $derived(job ? (job.title ? `${jobKindCopy[job.kind]}　${job.title}` : jobTitle(job)) : '');
+  /** Between two sides the machine is done but the user is not. */
+  const turn = $derived(
+    job?.phase !== 'done' ? null
+    : job.kind === 'copy' && app.copying && !app.copying.job ? { text: copyStepCopy[app.copying.step].before, go: () => (app.go('copy'), (app.copying!.ask = true)) }
+    : job.kind === 'print' && app.batch?.left[0]?.reload && !app.batch.failed ? { text: '第一面印好了，把紙放回紙匣', go: () => (app.go('print'), (app.batch!.ask = true)) }
+    : null,
+  );
+  /** Which part of something longer it is. */
+  const doing = $derived.by(() => {
+    if (job?.kind === 'copy' && app.copying?.job === job.id) return copyStepCopy[app.copying.step].doing;
+    const b = app.batch;
+    if (!job || !b?.jobs.includes(job.id)) return '';
+    return b.left[0]?.reload ? '第一面' : b.sent.at(-1)?.reload ? '第二面' : '';
+  });
+  const title = $derived(job ? [job.title || doing ? jobKindCopy[job.kind] : jobTitle(job), doing, job.title].filter(Boolean).join('　') : '');
   const steps = $derived(job ? stepsOf(job) : { count: 1, at: 0 });
   const over = $derived(!!job && isFinal(job));
   const icons: Record<string, IconName> = { print: 'print', copy: 'copy', scan: 'scan', setup: 'setup' };
@@ -20,7 +38,7 @@
 </script>
 
 {#if job}
-  <section class={['strip', job.phase]} aria-label="目前的工作">
+  <section class={['strip', job.phase, { inside }]} aria-label="目前的工作">
     <div class="ring">
       {#if job.phase === 'done'}<span class="mark ok"><Icon name="ok" size={26} /></span>
       {:else if job.phase === 'failed'}<span class="mark no"><Icon name="warn" size={26} /></span>
@@ -43,7 +61,7 @@
         {/if}
       {:else}
         <strong class="ellipsis">{title}</strong>
-        <span class="line">{jobLine(job, seconds)}{#if !over && seconds >= 4}　<span class="num">{Math.floor(seconds)} 秒</span>{/if}{#if queued}　<b class="num">後面還有 {queued} 份</b>{/if}</span>
+        <span class="line">{turn ? turn.text : jobLine(job, seconds)}{#if queued}　<b class="num">後面還有 {queued} 份</b>{:else if !over && seconds >= 4}　<span class="num">{Math.floor(seconds)} 秒</span>{/if}</span>
       {/if}
       {#if !over && steps.count > 1}
         <span class="steps" aria-hidden="true">{#each { length: steps.count }, i}<i class={{ past: i < steps.at, now: i === steps.at }}></i>{/each}</span>
@@ -52,7 +70,8 @@
     {#if !over}
       <button class="btn act" onclick={() => app.api.cancelJob(job.id)}>取消</button>
     {:else}
-      {#if job.phase === 'done' && job.kind === 'print' && app.docs.length && !app.batch}
+      {#if turn}<button class="btn act" onclick={() => (app.dismiss(job.id), turn.go())}>繼續</button>
+      {:else if job.phase === 'done' && job.kind === 'print' && app.docs.length && !app.batch}
         <button class="btn act" data-act="clear-printed" onclick={() => (app.dismiss(job.id), app.clearDocs())}>清空檔案</button>
       {/if}
       {#if job.phase === 'failed'}<button class="btn act" onclick={() => (app.dismiss(job.id), app.diagnose())}>找出原因</button>{/if}
@@ -214,6 +233,58 @@
       width: calc(100% - 24px);
       margin: 10px 12px 0;
     }
+  }
+  .strip.inside {
+    order: 0;
+    width: 100%;
+    margin: 0;
+    border-radius: 20px;
+    background-color: var(--sunk);
+    box-shadow: none;
+    --shade: var(--paper);
+  }
+  /* The smallest screens with the largest letters: what happened and what to do, no more. */
+  @media (max-width: 719.98px) and (max-height: 700px) {
+    :global(:root[data-size='huge']) .inside .more {
+      display: none;
+    }
+    :global(:root[data-size='huge'] .dock:has(.strip.failed) .portion .small) {
+      display: none;
+    }
+  }
+  .inside:not(.failed) .icon-btn {
+    height: 46px;
+    min-height: 0;
+  }
+  /* The same height whatever it says: the page above must not jump with every word. */
+  .inside:not(.failed) .text {
+    align-content: center;
+    min-height: calc(1.4 * var(--t-md) + 2.8 * var(--t-sm) + 13px);
+  }
+  .inside:not(.failed) .line {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  /* Larger letters: the words get the whole width, the keys a row of their own. */
+  @media (max-width: 719.98px) {
+    :global(:root:is([data-size='large'], [data-size='huge'])) .inside:not(.failed) {
+      flex-wrap: wrap;
+    }
+    :global(:root:is([data-size='large'], [data-size='huge'])) .inside:not(.failed) .text {
+      flex-basis: calc(100% - 54px - var(--s3));
+    }
+    :global(:root:is([data-size='large'], [data-size='huge'])) .inside:not(.failed) .act {
+      flex: 1;
+    }
+  }
+  .inside .steps i:not(.past, .now) {
+    background: var(--line-strong);
+  }
+  .inside:not(.failed) .act {
+    --bg: var(--paper);
   }
   @keyframes come {
     from {

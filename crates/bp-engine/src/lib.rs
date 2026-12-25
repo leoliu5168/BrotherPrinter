@@ -65,6 +65,8 @@ pub(crate) struct Inner {
     status: Mutex<Option<PrinterStatus>>,
     /// What the scanner said when we did not understand it; goes into the report.
     scan_trouble: Mutex<Option<String>>,
+    /// The front of a two-sided copy, until its back is on the paper.
+    copy_front: Mutex<Option<(PathBuf, u16)>>,
     visible: watch::Sender<bool>,
     poll_now: Notify,
     discovery: Mutex<Option<CancellationToken>>,
@@ -100,6 +102,7 @@ impl Engine {
             device: Arc::new(Semaphore::new(1)),
             status: Mutex::new(None),
             scan_trouble: Mutex::new(None),
+            copy_front: Mutex::new(None),
             visible: watch::channel(true).0,
             poll_now: Notify::new(),
             discovery: Mutex::new(None),
@@ -564,6 +567,30 @@ impl Inner {
     }
 
     async fn copy(self: &Arc<Self>, request: &CopyRequest, ctx: &JobCtx) -> Result<()> {
+        let (path, dpi) = if request.side == CopySide::Finish {
+            let kept = lock(&self.copy_front).take();
+            kept.ok_or_else(|| AppError::new(ErrorCode::Internal, "the front has not been scanned"))?
+        } else {
+            self.scan_original(request, ctx).await?
+        };
+        if request.side == CopySide::Front {
+            // Another front that was never finished makes room.
+            if let Some((old, _)) = lock(&self.copy_front).replace((path, dpi)) {
+                let _ = std::fs::remove_file(old);
+            }
+            return Ok(());
+        }
+        let result = self.print_original(request, &path, dpi, ctx).await;
+        if request.side == CopySide::Finish && result.is_err() {
+            // For another try, for instance after a paper jam.
+            *lock(&self.copy_front) = Some((path, dpi));
+        } else {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+        result
+    }
+
+    async fn scan_original(self: &Arc<Self>, request: &CopyRequest, ctx: &JobCtx) -> Result<(PathBuf, u16)> {
         let scan = ScanRequest {
             dpi: if request.quality == PrintQuality::Fine { 600 } else { 300 },
             color: ScanColor::Gray,
@@ -573,21 +600,25 @@ impl Inner {
             route: ScanRoute::Auto,
         };
         let dir = self.pages.dir()?;
-        let pages = self.scan_to(&scan, &dir, ctx).await?;
-        let page = pages.first().ok_or_else(|| AppError::new(ErrorCode::Protocol, "scanner returned no page"))?;
-        let path = page.path.clone();
-        let dpi = page.dpi;
-        ctx.report(JobPhase::Processing, None, None, None);
-        let gray = blocking(move || pages::decode_gray(&path, dpi)).await;
-        for p in &pages {
-            let _ = tokio::fs::remove_file(&p.path).await;
+        let mut pages = self.scan_to(&scan, &dir, ctx).await?.into_iter();
+        let page = pages.next().ok_or_else(|| AppError::new(ErrorCode::Protocol, "scanner returned no page"))?;
+        for other in pages {
+            let _ = tokio::fs::remove_file(&other.path).await;
         }
+        Ok((page.path, page.dpi))
+    }
+
+    async fn print_original(&self, request: &CopyRequest, path: &Path, dpi: u16, ctx: &JobCtx) -> Result<()> {
+        ctx.report(JobPhase::Processing, None, None, None);
+        let path = path.to_path_buf();
+        let gray = blocking(move || pages::decode_gray(&path, dpi)).await?;
         let options = PrintOptions {
             paper: request.paper,
             quality: request.quality,
             copies: request.copies,
             fit: FitMode::Actual,
             pages: Vec::new(),
+            turned: request.turned,
             darkness: request.darkness,
         };
         if ctx.cancel.is_cancelled() {
@@ -595,7 +626,7 @@ impl Inner {
         }
         let printer = self.require_printer()?;
         let target = (printer.ip, self.ports.raw).into();
-        let result = bp_print::print_gray(target, gray?, "Copy", &options, request.zoom_percent.clamp(25, 400), ctx).await;
+        let result = bp_print::print_gray(target, gray, "Copy", &options, request.zoom_percent.clamp(25, 400), ctx).await;
         self.explain(printer.ip, result).await
     }
 

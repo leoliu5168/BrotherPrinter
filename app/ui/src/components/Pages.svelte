@@ -4,49 +4,57 @@
 -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { app } from '../lib/store.svelte';
   import Icon from './Icon.svelte';
   import Sheet from './Sheet.svelte';
 
+  export interface Leaf {
+    key: string;
+    load: () => Promise<Blob>;
+    alt: string;
+    /** Its own shape, where there is no paper to put it on. */
+    size?: { w: number; h: number };
+  }
   let {
-    path,
-    pages,
-    paper,
-    margins,
-    tone,
+    count,
+    leaf,
+    paper = { w: 210, h: 297 },
+    margins = false,
+    tone = 'none',
     at = $bindable(0),
     onorganize,
     more,
   }: {
-    path: string;
-    /** Page numbers in the order they are shown. */
-    pages: number[];
-    paper: { w: number; h: number };
-    margins: boolean;
-    tone: string;
+    count: number;
+    leaf: (i: number) => Leaf;
+    paper?: { w: number; h: number };
+    margins?: boolean;
+    tone?: string;
     at?: number;
     onorganize: () => void;
-    /** What else can be done with the document. */
+    /** What else can be done with the page in view. */
     more?: Snippet;
   } = $props();
 
   let track: HTMLElement;
   let rail: HTMLElement;
-  const near = $derived(Array.from({ length: 5 }, (_, i) => at - 2 + i).filter((i) => i >= 0 && i < pages.length));
+  const near = $derived(
+    Array.from({ length: 5 }, (_, i) => at - 2 + i)
+      .filter((i) => i >= 0 && i < count)
+      .map((i) => ({ i, ...leaf(i) })),
+  );
 
-  // Another document, or pages were taken out: stay within what is there.
+  // Pages were taken out: stay within what is there.
   $effect(() => {
-    void path;
-    if (at >= pages.length) at = Math.max(0, pages.length - 1);
+    if (at >= count) at = Math.max(0, count - 1);
   });
 
-  const go = (i: number) => (at = Math.min(pages.length - 1, Math.max(0, i)));
+  const go = (i: number) => (at = Math.min(count - 1, Math.max(0, i)));
 
   // --- the finger. It moves the rail directly; nothing else is calculated while it does.
   let grip: { id: number; x: number; y: number; from: number; dx: number; time: number; speed: number; on: boolean } | null = null;
 
   function down(e: PointerEvent) {
-    if (grip || e.button !== 0 || pages.length < 2) return;
+    if (grip || e.button !== 0 || count < 2) return;
     // Taken hold of while it still glides: go on from where it is.
     const from = new DOMMatrix(getComputedStyle(rail).transform).m41 + at * track.clientWidth;
     grip = { id: e.pointerId, x: e.clientX, y: e.clientY, from, dx: 0, time: e.timeStamp, speed: 0, on: Math.abs(from) > 2 };
@@ -60,7 +68,7 @@
   function pull() {
     let dx = grip!.from + grip!.dx;
     // Beyond the first and the last page it gives only a little.
-    if ((at === 0 && dx > 0) || (at === pages.length - 1 && dx < 0)) dx *= 0.3;
+    if ((at === 0 && dx > 0) || (at === count - 1 && dx < 0)) dx *= 0.3;
     rail.style.transform = `translate3d(calc(${-at * 100}% + ${dx}px), 0, 0)`;
   }
   function move(e: PointerEvent) {
@@ -126,20 +134,22 @@
     aria-label="頁面預覽"
   >
     <div class="rail" bind:this={rail} style:transform="translate3d({-at * 100}%, 0, 0)">
-      {#each near as i (pages[i])}
+      {#each near as { i, key, load, alt, size } (key)}
         <div class="slide" style:left="{i * 100}%">
-          <Sheet {paper} {margins} {tone} key="{path}#{pages[i]}" load={() => app.api.documentPreview(path, pages[i]!, 1400)} alt="第 {pages[i]} 頁預覽" eager={Math.abs(i - at) <= 1} />
+          <Sheet paper={size ?? paper} {margins} {tone} {key} {load} {alt} turn={!size} eager={Math.abs(i - at) <= 1} />
         </div>
       {/each}
     </div>
+    {#if count > 1}
+      <button class="turn back" aria-label="上一頁" disabled={at <= 0} onclick={() => go(at - 1)}><Icon name="left" size={26} /></button>
+      <button class="turn on" aria-label="下一頁" disabled={at >= count - 1} onclick={() => go(at + 1)}><Icon name="right" size={26} /></button>
+    {/if}
   </div>
   <div class="pager">
-    {#if pages.length > 1}
-      <button class="icon-btn" aria-label="上一頁" disabled={at <= 0} onclick={() => go(at - 1)}><Icon name="left" /></button>
-      <button class="where" data-act="organize" aria-label="第 {at + 1} 頁，共 {pages.length} 頁。整理頁面" onclick={onorganize}>
-        <Icon name="grid" size={18} /><span class="num">{at + 1} / {pages.length}</span>
+    {#if count > 1}
+      <button class="where" data-act="organize" aria-label="第 {at + 1} 頁，共 {count} 頁。整理頁面" onclick={onorganize}>
+        <Icon name="grid" size={18} /><span class="num" style:min-width="{2 * String(count).length + 3}ch">{at + 1} / {count}</span>
       </button>
-      <button class="icon-btn" aria-label="下一頁" disabled={at >= pages.length - 1} onclick={() => go(at + 1)}><Icon name="right" /></button>
     {/if}
     {@render more?.()}
   </div>
@@ -176,14 +186,46 @@
     width: 100%;
     display: grid;
     place-items: center;
-    padding: 6px var(--s3) 14px;
+    /* Room for the keys at both sides: they never lie on the page. */
+    padding: 6px 60px 14px;
     container-type: size;
+  }
+  .turn {
+    position: absolute;
+    top: 50%;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    margin-top: -28px;
+    border-radius: 50%;
+    background: var(--paper);
+    color: var(--go-text);
+    box-shadow: var(--shadow-card);
+    transition: opacity var(--mid);
+  }
+  .turn:disabled {
+    opacity: 0;
+  }
+  .turn:active {
+    transform: scale(0.92);
+  }
+  .back {
+    left: 6px;
+  }
+  .on {
+    right: 6px;
   }
   .pager {
     justify-self: center;
     display: flex;
     align-items: center;
-    gap: var(--s1);
+    gap: var(--s2);
+    height: 48px;
+    white-space: nowrap;
+  }
+  .where .num {
+    text-align: center;
   }
   .where {
     display: flex;

@@ -10,6 +10,8 @@ import type {
   DocumentKind,
   ErrorCode,
   SaveFormat,
+  Sides,
+  CopySide,
   FitMode,
   FixId,
   JobKind,
@@ -194,7 +196,7 @@ export function stepsOf(job: JobUpdate): { count: number; at: number } {
   return { count: steps.length, at: Math.max(0, at) };
 }
 
-/** Second line of the status strip: page facts, or the reason for the wait. */
+/** Second line of the status strip: page facts, or the reason for the wait, or the phase. */
 export function jobLine(job: JobUpdate, seconds: number): string {
   const phase =
     job.phase === 'done' && job.kind !== 'scan' && job.kind !== 'setup' ? '已全部送到印表機' : phaseCopy[job.phase];
@@ -203,7 +205,8 @@ export function jobLine(job: JobUpdate, seconds: number): string {
   if (job.phase === 'done' && job.kind === 'setup') return '安裝完成';
   const wait = waitCopy(job.phase, seconds);
   const page = job.page && job.pages && job.pages > 1 ? `第 ${job.page} 頁，共 ${job.pages} 頁` : null;
-  return [phase, page, wait].filter(Boolean).join('　');
+  // One thing at a time, so that it fits: how far it is, else why it takes a while.
+  return page ?? wait ?? phase;
 }
 
 // --------------------------------------------------------------- options ---
@@ -424,3 +427,16 @@ export const setupOrder = Object.keys(setupCopy) as SetupStepId[];
 /** For people: 27 MB, 1.2 GB. */
 export const fileSize = (bytes: number) =>
   bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${Math.round(bytes / 1e6)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+
+export const sidesCopy = {
+  one: { title: '單面', hint: '每張紙只印一面' },
+  long: { title: '長邊翻', hint: '像書本左右翻，直式文件用這個' },
+  short: { title: '短邊翻', hint: '像月曆往上翻，橫式簡報用這個' },
+} satisfies Record<Sides, Said>;
+
+/** Two-sided copying: what each step does, and what the user does before it. */
+export const copyStepCopy = {
+  front: { doing: '掃第一面', before: '', go: '' },
+  back: { doing: '掃第二面並列印', before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面' },
+  finish: { doing: '印另一面', before: '把紙放回去，印另一面', go: '放好了，印另一面' },
+} satisfies Record<Exclude<CopySide, 'single'>, { doing: string; before: string; go: string }>;

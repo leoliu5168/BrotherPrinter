@@ -403,6 +403,12 @@ impl Layout {
         Ok((Self { turned: false, scale, x: 0.0, y: 0.0, page_height: h }, px(w), px(h)))
     }
 
+    /// The border that cannot be printed is wider at the top than at the bottom. Upside down that
+    /// would shift the back against the front.
+    pub fn meet_the_front(&mut self, sheet: &Sheet) {
+        self.y += (MARGINS.1 - MARGINS.3) * f64::from(sheet.dpi) / POINTS_PER_INCH;
+    }
+
     fn affine(&self, top: usize) -> Affine {
         let turn = if self.turned { Affine::new([0.0, 1.0, -1.0, 0.0, self.page_height, 0.0]) } else { Affine::IDENTITY };
         Affine::translate((self.x, self.y - top as f64)) * Affine::scale(self.scale) * turn
@@ -417,6 +423,18 @@ pub trait Strips {
     fn render(&mut self, top: usize, out: &mut [u8]);
     /// How many lines to ask for at once.
     fn preferred_lines(&self) -> usize;
+}
+
+/// An empty side.
+pub struct Blank;
+
+impl Strips for Blank {
+    fn render(&mut self, _top: usize, out: &mut [u8]) {
+        out.fill(255);
+    }
+    fn preferred_lines(&self) -> usize {
+        512
+    }
 }
 
 pub fn strips<'a>(document: &'a mut Document, page: u32, layout: Layout, width: usize, crisp: bool) -> Box<dyn Strips + 'a> {

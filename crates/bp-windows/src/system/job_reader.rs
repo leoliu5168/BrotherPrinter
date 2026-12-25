@@ -274,6 +274,7 @@ pub fn our_job(picture: &Path) -> Vec<u8> {
         copies: 1,
         fit: FitMode::Fit,
         pages: Vec::new(),
+        turned: false,
         darkness: 0,
     };
     let request = PrintRequest { path: picture.to_path_buf(), title: "SwiftPrint CI".into(), options };

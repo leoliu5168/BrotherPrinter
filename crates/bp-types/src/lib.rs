@@ -204,9 +204,13 @@ pub struct PrintOptions {
     pub quality: PrintQuality,
     pub copies: u16,
     pub fit: FitMode,
-    /// 1-based page numbers in print order; empty means all.
+    /// 1-based page numbers in print order; empty means all, 0 is an empty side.
     #[serde(default)]
     pub pages: Vec<u32>,
+    /// Upside down: the back of a sheet that is turned over its long edge. The machine has no
+    /// duplex unit; the user puts the stack back as it came out.
+    #[serde(default)]
+    pub turned: bool,
     /// -50..=50; positive prints darker.
     #[serde(default)]
     pub darkness: i8,
@@ -324,6 +328,26 @@ pub struct CopyRequest {
     pub darkness: i8,
     /// 25..=400
     pub zoom_percent: u16,
+    #[serde(default)]
+    pub side: CopySide,
+    /// As in [`PrintOptions`], for the back.
+    #[serde(default)]
+    pub turned: bool,
+}
+
+/// Copying both sides takes three steps, between which the user turns the original and then puts
+/// the paper back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CopySide {
+    #[default]
+    Single,
+    /// Scan the front and keep it.
+    Front,
+    /// Scan the back and print it.
+    Back,
+    /// Print the front that was kept.
+    Finish,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,7 +3,8 @@
   import Icon from '../components/Icon.svelte';
   import Dock from '../components/Dock.svelte';
   import Glass from '../components/Glass.svelte';
-  import Picture from '../components/Picture.svelte';
+  import Organize from '../components/Organize.svelte';
+  import Pages from '../components/Pages.svelte';
   import Segments from '../components/Segments.svelte';
   import { SCAN_MAX, SCAN_REMIND } from '../lib/batches';
   import { dpiCopy, exportCopy, fileSize, MAX_PNG_DPI, MAX_TEXT_DPI, paperCopy, phaseCopy, scanColorCopy, statusCopy, waitCopy } from '../lib/copy';
@@ -33,8 +34,8 @@
     if (!formats.some(([value]) => value === format)) format = 'pdf';
   });
 
-  /** clear: pages would be lost. full: time to save. */
-  let ask = $state<'clear' | 'full' | null>(null);
+  /** clear: pages would be lost. full: time to save. save: in which form. */
+  let ask = $state<'clear' | 'full' | 'save' | null>(null);
   let reminded = $state(0);
   function scan() {
     // Asked once per hundred pages; at the limit there is no way around it.
@@ -56,6 +57,43 @@
     await save();
     if (!app.unsaved) await wipe();
   }
+  // --- one page at a time, the newest in view
+  let at = $state(0);
+  let organizing = $state(false);
+  let known = app.pages.length;
+  $effect(() => {
+    if (pages.length > known) at = pages.length - 1;
+    known = pages.length;
+  });
+  const current = $derived(pages[at]);
+  const picture = (p: ScannedPage, px: number) => ({
+    key: `${p.id}/${app.revision.get(p.id) ?? 0}/${px}`,
+    load: () => app.api.pageImage(p.id, px),
+  });
+  const leaf = (i: number) => {
+    const p = pages[i]!;
+    return { ...picture(p, 1200), alt: `掃描第 ${i + 1} 頁`, size: { w: p.width, h: p.height } };
+  };
+  const byId = (id: string) => pages.find((p) => p.id === id)!;
+  let turning = $state(false);
+  async function rotateAll(list: string[]) {
+    turning = true;
+    for (const id of list) await rotate(byId(id));
+    turning = false;
+  }
+  /** Moves the marked pages one place, as a block that keeps its order. */
+  function shift(list: string[], by: -1 | 1) {
+    const marked = new Set(list);
+    const next = [...app.pages];
+    const order = by < 0 ? next.keys() : [...next.keys()].reverse();
+    for (const i of order) {
+      const to = i + by;
+      if (marked.has(next[i]!.id) && next[to] && !marked.has(next[to]!.id)) [next[i], next[to]] = [next[to]!, next[i]!];
+    }
+    app.pages = next;
+    list.forEach((id) => app.kept.delete(id));
+  }
+
   const begin = () => ((app.askedDpi = dpi), app.run(app.api.startScan({ dpi, color, paper, brightness: 50, contrast: 50, route: 'auto' })));
   const size = $derived(pages.reduce((n, p) => n + p.bytes, 0));
   /** Messengers and mail take about this much. */
@@ -77,6 +115,7 @@
       if (!place) return;
       ids.forEach((id) => app.kept.add(id));
       app.tell(`已存到 ${place}`, null, true);
+      if (ask === 'save') ask = null;
     });
   /** What is saved stays as it was scanned; what is sent has to get through. */
   const share = () => busy('share', () => app.run(app.api.shareScan(ids, tooLarge ? 'pdfSmall' : format, name())));
@@ -90,25 +129,17 @@
     app.kept.delete(p.id);
     app.revision.set(p.id, (app.revision.get(p.id) ?? 0) + 1);
   }
-  function move(at: number, by: number) {
-    const [p] = app.pages.splice(at, 1);
-    if (p) app.pages.splice(at + by, 0, p);
-  }
-  async function remove(p: ScannedPage) {
-    app.pages.splice(app.pages.findIndex((x) => x.id === p.id), 1);
-    await app.run(app.api.deletePage(p.id));
-  }
 </script>
 
-<div class={['split', { has: pages.length > 0 }]}>
-  <section class="stage scroll">
-    {#if pages.length === 0}
+<div class="split">
+  <section class="stage">
+    {#if running || pages.length === 0}
       <div class="intro">
         <div class="art"><Glass running={running && job?.phase === 'scanning'} progress={job?.phase === 'scanning' ? job.progress : null} label={describe(app.status)} /></div>
         <div class="say" aria-live="polite">
           {#if running && job}
-            <h1>{phaseCopy[job.phase]}{#if job.progress != null && job.phase === 'scanning'}<span class="num">&nbsp;{Math.round(job.progress * 100)}%</span>{/if}</h1>
-            <p class="muted">{waitCopy(job.phase, seconds) ?? '第一頁很快就會出現在這裡。'}</p>
+            <h1>{phaseCopy[job.phase]}{#if job.phase === 'scanning'}{#if pages.length}第 {pages.length + 1} 頁{/if}{#if job.progress != null}<span class="num">&nbsp;{Math.round(job.progress * 100)}%</span>{/if}{/if}</h1>
+            <p class="muted">{waitCopy(job.phase, seconds) ?? (pages.length ? `前面 ${pages.length} 頁都還在` : '第一頁很快就會出現在這裡。')}</p>
           {:else if app.status?.state === 'offline'}
             <h1 class="bad">{statusCopy(app.status).title}</h1>
             <p class="muted">{statusCopy(app.status).hint}</p>
@@ -119,30 +150,19 @@
         </div>
       </div>
     {:else}
-      <ol class="tray">
-        {#each pages as p, i (p.id)}
-          <li class="rise">
-            <div class="page" style:aspect-ratio="{p.width} / {p.height}">
-              <Picture key="{p.id}/{app.revision.get(p.id) ?? 0}" load={() => app.api.pageImage(p.id, 700)} alt="掃描第 {i + 1} 頁" />
-            </div>
-            <div class="tools">
-              <button class="icon-btn" aria-label="往前移" disabled={i === 0} onclick={() => move(i, -1)}><Icon name="left" size={20} /></button>
-              <b class="num">{i + 1}</b>
-              <button class="icon-btn" aria-label="往後移" disabled={i === pages.length - 1} onclick={() => move(i, 1)}><Icon name="right" size={20} /></button>
-              <button class="icon-btn" aria-label="順時針旋轉" onclick={() => rotate(p)}><Icon name="rotate" size={20} /></button>
-              <button class="icon-btn" aria-label="刪除第 {i + 1} 頁" onclick={() => remove(p)}><Icon name="trash" size={20} /></button>
-            </div>
-          </li>
-        {/each}
-        {#if running && job}
-          <li>
-            <div class="page next" style:aspect-ratio="210 / 297">
-              <i style:transform="translateY({((job.progress ?? 0) - 1) * 100}%)"></i>
-              <span>{phaseCopy[job.phase]}</span>
-            </div>
-          </li>
-        {/if}
-      </ol>
+      <!-- Its place is always there, so nothing moves when something can be undone. -->
+      <p class="sum">
+        {#if app.dropped.length}<span>已刪除 {app.dropped.length} 頁</span><button class="undo" onclick={() => app.restorePages()}>復原</button>
+        {:else}<span class="muted">共 {pages.length} 頁　約 {fileSize(size)}</span>{/if}
+      </p>
+      <Pages count={pages.length} {leaf} bind:at onorganize={() => (organizing = true)}>
+        {#snippet more()}
+          <span class="tools">
+            <button class="icon-btn" aria-label="順時針旋轉" onclick={() => current && rotate(current)}><Icon name="rotate" size={22} /></button>
+            <button class="icon-btn" aria-label="刪除第 {at + 1} 頁" onclick={() => current && app.dropPages([current.id])}><Icon name="trash" size={22} /></button>
+          </span>
+        {/snippet}
+      </Pages>
     {/if}
   </section>
 
@@ -174,28 +194,55 @@
     {#snippet above()}
       {#if pages.length}
         <div class="keep">
-          <Segments label="存成" options={formats.map(([value, title]) => ({ value: value as SaveFormat, title }))} bind:value={format} />
-          <p class="small muted">
-            {#if format === 'png'}不失真，檔案很大{:else}約 {fileSize(size)}{app.android && tooLarge ? '，分享時會自動縮小' : ''}{/if}
-          </p>
-          <div class="pair">
-            <button class="btn btn-go btn-big" data-act="save-scan" disabled={!!working} onclick={save}><Icon name="save" />{working === 'save' ? '存檔中' : `儲存 ${pages.length} 頁`}</button>
-            {#if app.android}<button class="btn btn-line btn-big" aria-label="分享" disabled={!!working} onclick={share}><Icon name="share" /></button>{/if}
-            <button class="btn btn-line btn-big" aria-label="直接列印" onclick={print}><Icon name="print" /></button>
-            <button class="btn btn-line btn-big" aria-label="清空 {pages.length} 頁" data-act="clear-pages" disabled={!!working} onclick={clear}><Icon name="trash" /></button>
-          </div>
+          <button class="btn btn-line btn-big" data-act="save-scan" disabled={!!working || running} onclick={() => (ask = 'save')}><Icon name="save" /><span>存檔<span class="of"> {pages.length} 頁</span></span></button>
+          {#if app.android}<button class="btn btn-line btn-big" aria-label="分享" disabled={!!working || running} onclick={share}><Icon name="share" /></button>{/if}
+          <button class="btn btn-line btn-big" aria-label="直接列印" disabled={running} onclick={print}><Icon name="print" /></button>
+          <button class="btn btn-line btn-big" aria-label="清空 {pages.length} 頁" data-act="clear-pages" disabled={!!working || running} onclick={clear}><Icon name="trash" /></button>
         </div>
       {/if}
     {/snippet}
     {#snippet start()}
-      <button class="btn {pages.length ? 'btn-line' : 'btn-go'} btn-big btn-wide btn-start" data-act="start-scan" disabled={running} onclick={scan}>
-        <Icon name="scan" />{running ? '掃描中' : pages.length ? '再掃一頁' : '開始掃描'}
+      <button class="btn btn-go btn-big btn-wide btn-start" data-act="start-scan" disabled={running} onclick={scan}>
+        <Icon name="scan" />{running ? '掃描中' : pages.length ? `掃第 ${pages.length + 1} 頁` : '開始掃描'}
       </button>
     {/snippet}
   </Dock>
 </div>
 
-{#if ask}
+{#if organizing}
+  <Organize
+    pages={ids}
+    note={app.dropped.length ? `已刪除 ${app.dropped.length} 頁，可以復原` : ''}
+    label={(_, n) => String(n)}
+    thumb={(id) => picture(byId(id), 320)}
+    onclose={() => (organizing = false)}
+    onopen={(id) => {
+      at = Math.max(0, ids.indexOf(id));
+      organizing = false;
+    }}
+  >
+    {#snippet marks(these, _others, unmark)}
+      <button class="btn btn-line btn-big slim" aria-label="往前移" onclick={() => shift(these, -1)}><Icon name="left" /></button>
+      <button class="btn btn-line btn-big slim" aria-label="往後移" onclick={() => shift(these, 1)}><Icon name="right" /></button>
+      <button class="btn btn-line btn-big slim" aria-label="旋轉選取的頁" data-act="rotate-pages" disabled={turning} onclick={() => rotateAll(these)}><Icon name="rotate" /></button>
+      <button class="btn btn-big danger" data-act="remove-pages" onclick={() => (app.dropPages(these), unmark())}><Icon name="trash" size={20} />刪除 {these.length} 頁</button>
+    {/snippet}
+    {#snippet rest()}
+      {#if app.dropped.length}<button class="btn btn-line btn-big" data-act="restore-pages" onclick={() => app.restorePages()}>全部復原</button>{/if}
+    {/snippet}
+  </Organize>
+{/if}
+
+{#if ask === 'save'}
+  <Dialog title="存成一份，共 {pages.length} 頁" onclose={() => (ask = null)}>
+    <Segments label="格式" options={formats.map(([value, title]) => ({ value: value as SaveFormat, title }))} bind:value={format} />
+    <p class="small muted">{format === 'png' ? '不失真，檔案很大' : `約 ${fileSize(size)}`}{format !== 'pdf' && pages.length > 1 ? `，會存成 ${pages.length} 個檔案` : ''}</p>
+    <div class="acts">
+      <button class="btn btn-go btn-big" data-act="save-now" disabled={!!working} onclick={save}>{working === 'save' ? '存檔中' : '存檔'}</button>
+      <button class="btn btn-line btn-big" onclick={() => (ask = null)}>取消</button>
+    </div>
+  </Dialog>
+{:else if ask}
   <Dialog title={ask === 'clear' ? `還有 ${app.unsaved} 頁沒儲存` : `已經掃描 ${pages.length} 頁`} onclose={() => (ask = null)}>
     <p>
       {#if ask === 'clear'}清空後就找不回來了，要先存檔嗎？
@@ -296,63 +343,70 @@
     color: var(--ink-2);
     font-size: var(--t-sm);
   }
-  .keep {
+  .stage {
     display: grid;
-    gap: var(--s2);
-  }
-  .tray {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
-    gap: var(--s5);
-    align-items: end;
-    padding: var(--s5);
-  }
-  .page {
-    background: #fff;
-    box-shadow: var(--shadow-page);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-  .next {
     position: relative;
-    display: grid;
-    place-items: center;
-    color: #465052;
-    font-weight: 600;
-    background: #dfe4e3;
   }
-  .next i {
-    position: absolute;
-    inset: 0;
-    background: #fff;
-    border-bottom: 3px solid #7fe0a8;
-    transition: transform 400ms linear;
-  }
-  .next span {
-    position: relative;
+  .stage > :global(.pages) {
+    padding: var(--s2) 0 var(--s3);
   }
   .tools {
     display: flex;
-    align-items: center;
-    justify-content: center;
+    margin-left: var(--s2);
+    border-radius: 20px;
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
   }
   .tools .icon-btn {
-    width: 40px;
+    height: 40px;
   }
-  .tools b {
-    min-width: 20px;
-    text-align: center;
+  .stage:has(.sum) {
+    grid-template-rows: auto minmax(0, 1fr);
   }
-  .pair {
+  .sum {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+    height: 48px;
+    padding: var(--s2) var(--gutter) 0;
+    font-size: var(--t-sm);
+    white-space: nowrap;
+  }
+  .undo {
+    min-height: 40px;
+    padding: 0 var(--s4);
+    border-radius: 20px;
+    background: var(--ink);
+    color: var(--body);
+    font-size: var(--t-sm);
+  }
+  @container (max-height: 250px) {
+    .stage > :global(.pages .track),
+    .art {
+      display: none;
+    }
+  }
+  .keep {
     display: flex;
     gap: var(--s2);
   }
-  .pair .btn-go {
+  .keep .btn {
+    flex: 0 0 54px;
+    min-height: 50px;
+    padding: 0;
+  }
+  .keep .btn:first-child {
     flex: 1;
   }
-  .pair .btn-line {
-    width: 56px;
-    padding: 0;
+  /* Large letters: words before pictures. */
+  @media (max-width: 719.98px) {
+    :global(:root[data-size='huge']) .of {
+      display: none;
+    }
+  }
+  .slim {
+    flex: 0 0 56px !important;
   }
   .pick p {
     display: none;
@@ -390,14 +444,6 @@
     }
     .say {
       min-height: 84px;
-    }
-    .tray {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: var(--s4) var(--s3);
-      padding: var(--s4);
-    }
-    .tools .icon-btn {
-      width: 34px;
     }
   }
 </style>

@@ -96,6 +96,7 @@ export interface PrintOptions {
   fit: FitMode;
   /** 1-based page numbers in print order; empty means all. */
   pages: number[];
+  turned?: boolean;
   /** -50..=50; positive prints darker. */
   darkness: number;
 }
@@ -154,7 +155,18 @@ export interface CopyRequest {
   darkness: number;
   /** 25..=400 */
   zoomPercent: number;
+  side: CopySide;
+  turned: boolean;
 }
+
+/** What the user sets; the steps for both sides are up to the app. */
+export type CopySettings = Omit<CopyRequest, 'side' | 'turned'>;
+
+/** Both sides take three steps: front of the original, its back, and the paper put back. */
+export type CopySide = 'single' | 'front' | 'back' | 'finish';
+
+/** On which side of the sheet; long and short: over which edge it is turned. */
+export type Sides = 'one' | 'long' | 'short';
 
 export type JobKind = 'print' | 'scan' | 'copy' | 'setup';
 

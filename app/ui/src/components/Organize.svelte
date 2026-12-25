@@ -2,19 +2,36 @@
   All pages at a glance, to take some out of this print. The file itself is never touched.
   Only the rows in view exist, so thousands of pages are no more work than twenty.
 -->
-<script lang="ts">
+<script lang="ts" generics="Id extends string | number">
+  import type { Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { app, type OpenDoc } from '../lib/store.svelte';
   import Icon from './Icon.svelte';
   import Picture from './Picture.svelte';
 
-  let { doc, onclose, onopen }: { doc: OpenDoc; onclose: () => void; onopen: (page: number) => void } = $props();
-  const total = $derived(doc.info?.pages ?? 0);
-  const path = $derived(doc.info?.path ?? '');
-  const gone = $derived(new Set(doc.removed));
-  const pages = $derived(Array.from({ length: total }, (_, i) => i + 1).filter((p) => !gone.has(p)));
-  const marked = new SvelteSet<number>();
-  let last = 0;
+  let {
+    pages,
+    note = '',
+    thumb,
+    label = (id) => String(id),
+    onclose,
+    onopen,
+    marks,
+    rest,
+  }: {
+    /** What stands for each page; stays the same when others go. */
+    pages: Id[];
+    note?: string;
+    thumb: (id: Id) => { key: string; load: () => Promise<Blob> };
+    label?: (id: Id, n: number) => string;
+    onclose: () => void;
+    onopen: (id: Id) => void;
+    /** Buttons for the marked pages. They get those, all others, and a way to unmark. */
+    marks: Snippet<[Id[], Id[], () => void]>;
+    /** Buttons while nothing is marked. */
+    rest?: Snippet;
+  } = $props();
+  const marked = new SvelteSet<Id>();
+  let last: Id | null = null;
 
   let width = $state(0);
   let height = $state(0);
@@ -29,8 +46,8 @@
     width ? pages.slice(from * columns, (Math.ceil((top + height) / row) + 1) * columns).map((p, i) => ({ p, n: from * columns + i })) : [],
   );
 
-  function toggle(p: number, range: boolean) {
-    if (range && last) {
+  function toggle(p: Id, range: boolean) {
+    if (range && last !== null) {
       const [a, b] = [pages.indexOf(last), pages.indexOf(p)].sort((x, y) => x - y);
       if (a! >= 0) pages.slice(a, b! + 1).forEach((x) => marked.add(x));
     } else if (marked.has(p)) marked.delete(p);
@@ -40,7 +57,7 @@
   /** Holding a page selects everything from the last one to here. */
   let hold = 0;
   let held = false;
-  function press(p: number) {
+  function press(p: Id) {
     held = false;
     clearTimeout(hold);
     hold = window.setTimeout(() => {
@@ -50,10 +67,9 @@
   }
   const letGo = () => clearTimeout(hold);
 
-  function drop(list: number[]) {
-    doc.removed = [...doc.removed, ...list];
+  function unmark() {
     marked.clear();
-    last = 0;
+    last = null;
   }
   const others = $derived(pages.filter((p) => !marked.has(p)));
 </script>
@@ -65,7 +81,7 @@
     <button class="icon-btn" aria-label="關閉" onclick={onclose}><Icon name="close" /></button>
     <div>
       <h2>{marked.size ? `已選 ${marked.size} 頁` : `${pages.length} 頁`}</h2>
-      <small>{doc.removed.length ? `已拿掉 ${doc.removed.length} 頁，原檔不變` : '點選頁面，長按可連續選取'}</small>
+      <small>{note || '點選頁面，長按可連續選取'}</small>
     </div>
     <button class="btn btn-quiet" onclick={() => (marked.size === pages.length ? marked.clear() : pages.forEach((p) => marked.add(p)))}>{marked.size === pages.length && pages.length ? '全不選' : '全選'}</button>
   </header>
@@ -76,7 +92,7 @@
         <button
           class={['cell', { on: marked.has(p) }]}
           aria-pressed={marked.has(p)}
-          aria-label="第 {p} 頁"
+          aria-label="第 {label(p, n + 1)} 頁"
           style:width="{cell}px"
           style:transform="translate({GAP + (n % columns) * (cell + GAP)}px, {GAP + Math.floor(n / columns) * row}px)"
           onpointerdown={() => press(p)}
@@ -87,23 +103,21 @@
           onclick={(e) => held || toggle(p, e.shiftKey)}
           ondblclick={() => onopen(p)}
         >
-          <span class="thumb" style:height="{Math.round(cell * 1.414)}px"><Picture key="{path}#{p}/s" load={() => app.api.documentPreview(path, p, 320)} alt="" /></span>
+          <span class="thumb" style:height="{Math.round(cell * 1.414)}px"><Picture {...thumb(p)} alt="" /></span>
           <span class="tick"><Icon name="ok" size={18} /></span>
-          <span class="no num">{p}</span>
+          <span class="no num">{label(p, n + 1)}</span>
         </button>
       {/each}
     </div>
   </div>
 
   <footer>
-    {#if marked.size}
-      <button class="btn btn-big danger" data-act="remove-pages" disabled={!others.length} onclick={() => drop([...marked])}><Icon name="trash" size={20} />拿掉 {marked.size} 頁</button>
-      <button class="btn btn-line btn-big" data-act="keep-pages" disabled={!others.length} onclick={() => drop(others)}>只留這 {marked.size} 頁</button>
-    {:else}
-      {#if doc.removed.length}
-        <button class="btn btn-line btn-big" data-act="restore-pages" disabled={app.exporting} onclick={() => (doc.removed = [])}>全部復原</button>
-        <button class="btn btn-line btn-big" data-act="export-pages" disabled={app.exporting} onclick={() => app.exportDoc(doc)}>{app.exporting ? '匯出中' : '另存 PDF'}</button>
-      {/if}
+    {#if marked.size}{@render marks(
+        pages.filter((p) => marked.has(p)),
+        others,
+        unmark,
+      )}{:else}
+      {@render rest?.()}
       <button class="btn btn-go btn-big" data-act="organize-done" onclick={onclose}>完成</button>
     {/if}
   </footer>
@@ -209,12 +223,12 @@
     background: var(--paper);
     box-shadow: 0 -6px 24px rgb(0 0 0 / 10%);
   }
-  footer .btn {
+  footer :global(.btn) {
     flex: 1;
     max-width: 280px;
     padding: 0 var(--s3);
   }
-  .danger {
+  footer :global(.danger) {
     background: var(--red);
     color: #fff;
   }

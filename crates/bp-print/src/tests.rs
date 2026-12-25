@@ -11,7 +11,15 @@ fn gray(width: u32, height: u32, f: impl Fn(u32, u32) -> u8) -> GrayPage {
 }
 
 fn options() -> PrintOptions {
-    PrintOptions { paper: PaperSize::A4, quality: PrintQuality::Normal, copies: 1, fit: FitMode::Fit, pages: vec![], darkness: 0 }
+    PrintOptions {
+        paper: PaperSize::A4,
+        quality: PrintQuality::Normal,
+        copies: 1,
+        fit: FitMode::Fit,
+        pages: vec![],
+        turned: false,
+        darkness: 0,
+    }
 }
 
 async fn listener() -> (TcpListener, SocketAddr) {
@@ -600,4 +608,43 @@ async fn chosen_pages_become_a_file_of_their_own() {
         assert_eq!(export_pages(&source, Some("secret-123"), &pages, &dest).await.unwrap_err().code, code);
     }
     std::fs::remove_file(dest).unwrap();
+}
+
+/// Both sides by hand: first the backs, last one first and upside down, then the fronts. A mark at
+/// the same place of both pages must be at the same place of the sheet when it is turned over
+/// its long edge.
+#[tokio::test]
+async fn the_back_meets_the_front() {
+    // Page 1, 2, 3: a mark 100 x 20 pt, 50 pt from the left and 60 pt from the top.
+    let path = temp("sides.pdf", &pdf((595, 842), &[[50, 762, 100, 20], [50, 762, 100, 20], [50, 762, 100, 20]]));
+    let print = |pages: Vec<u32>, turned: bool, fit: FitMode| {
+        let path = path.clone();
+        async move {
+            let (l, at) = listener().await;
+            let sink = receive_all(l);
+            let options = PrintOptions { pages, turned, fit, ..options() };
+            let (ctx, _rx) = JobCtx::new();
+            print_document(at, &PrintRequest { path, title: "t".into(), options }, None, &ctx).await.unwrap();
+            hbp::decode::pages(&sink.await.unwrap(), 604).iter().map(ink_box).collect::<Vec<_>>()
+        }
+    };
+    let front = print(vec![1, 3], false, FitMode::Actual).await;
+    let back = print(vec![0, 2], true, FitMode::Actual).await;
+    assert_eq!((front.len(), back.len()), (2, 2));
+    // The side without a page is empty but there, or the sheets would no longer match.
+    assert_eq!(back[0], None);
+    let (l, t, r, b) = front[0].unwrap();
+    let (bl, bt, br, bb) = back[1].unwrap();
+    // In pixels of the paper: the raster begins 8 pt from the left and 16 pt from the top.
+    let (w, h) = (595.28 / 72.0 * 600.0, 841.89 / 72.0 * 600.0);
+    let (x, y) = (8.0 / 72.0 * 600.0, 16.0 / 72.0 * 600.0);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 12.0, "{a} {b}");
+    near(w - (br as f64 + x), l as f64 + x);
+    near(w - (bl as f64 + x), r as f64 + x);
+    near(h - (bb as f64 + y), t as f64 + y);
+    near(h - (bt as f64 + y), b as f64 + y);
+    // Fitted to the paper nothing is cut off either.
+    let fitted = print(vec![2], true, FitMode::Fit).await[0].unwrap();
+    assert!(fitted.2 - fitted.0 > 780 && fitted.3 - fitted.1 > 150, "{fitted:?}");
+    std::fs::remove_file(path).unwrap();
 }

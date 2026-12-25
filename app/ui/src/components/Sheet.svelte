@@ -10,14 +10,15 @@
     load,
     alt,
     eager,
-  }: { paper: { w: number; h: number }; margins: boolean; tone: string; key: string; load: () => Promise<Blob>; alt: string; eager: boolean } = $props();
+    turn = true,
+  }: { paper: { w: number; h: number }; margins: boolean; tone: string; key: string; load: () => Promise<Blob>; alt: string; eager: boolean; turn?: boolean } = $props();
   let wide = $state(false);
   const size = $derived(wide ? { w: paper.h, h: paper.w } : paper);
   const border = $derived(margins ? `${(5.6 / size.h) * 100}% ${(2.8 / size.w) * 100}% ${(2.8 / size.h) * 100}%` : '0');
 </script>
 
 <div class="paper" style:aspect-ratio="{size.w} / {size.h}" style:--ratio={size.w / size.h} style:padding={border} style:filter={tone}>
-  <Picture {key} {load} {alt} {eager} onshape={(w, h) => (wide = w > h)} />
+  <Picture {key} {load} {alt} {eager} onshape={(w, h) => (wide = turn && w > h)} />
 </div>
 
 <style>

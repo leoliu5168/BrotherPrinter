@@ -1,14 +1,16 @@
 <script lang="ts">
+  import BothSides from '../components/BothSides.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Dock from '../components/Dock.svelte';
   import Icon from '../components/Icon.svelte';
   import Organize from '../components/Organize.svelte';
   import Pages from '../components/Pages.svelte';
   import Papers from '../components/Papers.svelte';
+  import PutBack from '../components/PutBack.svelte';
   import Segments from '../components/Segments.svelte';
   import Slider from '../components/Slider.svelte';
   import Stepper from '../components/Stepper.svelte';
-  import { batches, OUTPUT_TRAY, PAPER_TRAY } from '../lib/batches';
+  import { bothSides, type Part } from '../lib/batches';
   import { convertCopy, docKindCopy, errorCopy, fitCopy, paperCopy, paperMm, qualityCopy } from '../lib/copy';
   import { formatPages, parsePages } from '../lib/pageRange';
   import { app, isFinal, type OpenDoc } from '../lib/store.svelte';
@@ -49,53 +51,44 @@
     const [w, h] = paperMm[o.paper as PaperSize];
     return { w, h };
   });
+  const leaf = (i: number) => {
+    const [path, page] = [info!.path, left[i]!];
+    return { key: `${path}#${page}`, load: () => app.api.documentPreview(path, page, 1400), alt: `第 ${page} 頁預覽` };
+  };
   const tone = $derived(`grayscale(1) brightness(${1 - o.darkness / 160}) contrast(${1 + o.darkness / 200})`);
 
-  type Wanted = Parameters<typeof batches>[0];
-  /** Waits for the user's word when there is more paper than the machine holds. */
-  let large = $state<{ wanted: Wanted; sheets: number } | null>(null);
-
-  async function send(parts: Wanted) {
+  /** The numbers of the jobs, or null when one of them was refused. */
+  async function send(parts: Part[]): Promise<string[] | null> {
     sending = true;
-    let sent = true;
-    for (const { path, title, pages, copies } of parts) {
-      const options = { ...$state.snapshot(app.options), pages, copies };
-      if (!(await app.run(app.api.startPrint({ path, title, options })))) {
-        sent = false;
-        break;
-      }
+    const jobs: string[] = [];
+    for (const { path, title, pages, copies, turned } of parts) {
+      const options = { ...$state.snapshot(app.options), pages, copies, turned: !!turned };
+      const id = await app.run(app.api.startPrint({ path, title, options }));
+      if (!id) break;
+      jobs.push(id);
     }
     sending = false;
-    if (sent) open = '';
-    return sent;
+    if (jobs.length < parts.length) return null;
+    open = '';
+    return jobs;
   }
-  function start(wanted: Wanted) {
+  function start(wanted: Part[]) {
     if (sending) return;
-    const sheets = wanted.reduce((n, w) => n + w.pages.length * w.copies, 0);
-    if (sheets > OUTPUT_TRAY) large = { wanted, sheets };
-    else void send(wanted);
+    if (app.sides !== 'one' && wanted.some((w) => w.pages.length > 1)) {
+      app.startBatch(bothSides(wanted, app.sides));
+      void nextPortion();
+    } else void send(wanted);
   }
   const print = () => info && start([{ path: info.path, title: info.title, pages: chosen, copies: o.copies }]);
   const printAll = () =>
     start(ready.flatMap((d) => (d.info ? [{ path: d.info.path, title: d.info.title, pages: kept(d), copies: o.copies }] : [])));
 
-  function inPortions() {
-    if (!large) return;
-    const left = batches($state.snapshot(large.wanted));
-    app.batch = { left, total: left.length };
-    large = null;
-    void nextPortion();
-  }
+  const later = () => app.batch && (app.batch.ask = false);
   async function nextPortion() {
     const portion = app.batch?.left[0];
-    if (!app.batch || !portion || !(await send($state.snapshot(portion.parts)))) return;
-    app.batch.left.shift();
-    if (!app.batch.left.length) app.batch = null;
-  }
-  function atOnce() {
-    const wanted = large?.wanted;
-    large = null;
-    if (wanted) void send($state.snapshot(wanted));
+    if (!portion || sending) return;
+    const jobs = await send($state.snapshot(portion.parts));
+    if (jobs) app.batchSent(jobs);
   }
   let password = $state('');
   let reveal = $state(false);
@@ -106,18 +99,37 @@
     password = '';
   }
   const darkness = (v: number) => (v === 0 ? '標準' : v > 0 ? `加深 ${v}` : `調淡 ${-v}`);
+  const many = $derived(!!info && info.pages > 1);
+  // Six at most, two rows on a phone: the page itself needs the room.
   const chips = $derived([
     { id: 'copies', name: '份數', value: `${o.copies} 份` },
-    ...(info && info.pages > 1 ? [{ id: 'pages', name: '頁面', value: some && picked.pages.length ? `第 ${formatPages(picked.pages)} 頁` : doc?.removed.length ? `${left.length} 頁` : '全部頁面' }] : []),
+    ...(many
+      ? [
+          { id: 'pages', name: '頁面', value: some && picked.pages.length ? '部分頁面' : doc?.removed.length ? `${left.length} 頁` : '全部頁面' },
+          { id: 'sides', name: '單面或雙面', value: app.sides === 'one' ? '單面' : '雙面' },
+        ]
+      : []),
     { id: 'paper', name: '紙張', value: paperCopy[o.paper] },
     { id: 'quality', name: '品質', value: `${qualityCopy[o.quality].title}品質` },
-    { id: 'fit', name: '縮放', value: fitCopy[o.fit].title },
-    { id: 'tone', name: '濃淡', value: o.darkness ? darkness(o.darkness) : '濃淡標準' },
+    ...(many
+      ? [{ id: 'more', name: '縮放和濃淡', value: o.darkness || o.fit !== 'fit' ? '已調整' : '更多' }]
+      : [
+          { id: 'fit', name: '縮放', value: fitCopy[o.fit].title },
+          { id: 'tone', name: '濃淡', value: o.darkness ? darkness(o.darkness) : '濃淡標準' },
+        ]),
   ]);
   const next = $derived(app.batch?.left[0]);
-  const nth = $derived(app.batch ? app.batch.total - app.batch.left.length : 0);
+  /** The latest portion did not make it. Of a two-sided one, half is of no use alone. */
+  const spoilt = $derived(!!app.batch?.failed);
   const busy = $derived(app.shown && !isFinal(app.shown) && app.shown.kind === 'print');
 </script>
+
+{#snippet fit()}
+  <Segments label="縮放" options={Object.entries(fitCopy).map(([value, c]) => ({ value: value as keyof typeof fitCopy, ...c }))} bind:value={app.options.fit} />
+{/snippet}
+{#snippet shade()}
+  <Slider label="濃淡" min={-50} max={50} step={5} bind:value={app.options.darkness} text={darkness} />
+{/snippet}
 
 {#snippet setting(id: string)}
   {#if id === 'copies'}
@@ -135,6 +147,8 @@
       {/if}
       <button class="btn btn-line btn-wide wall" onclick={() => ((organizing = true), (open = ''))}><Icon name="grid" size={20} />看縮圖，拿掉不要的頁</button>
     </div>
+  {:else if id === 'sides'}
+    <BothSides bind:value={app.sides} pages />
   {:else if id === 'quality'}
     <Segments label="品質" options={Object.entries(qualityCopy).map(([value, c]) => ({ value: value as keyof typeof qualityCopy, ...c }))} bind:value={app.options.quality} />
   {:else if id === 'paper'}
@@ -144,33 +158,50 @@
         {#each Object.entries(paperCopy) as [value, name] (value)}<option {value}>{name}</option>{/each}
       </select>
     </div>
-  {:else if id === 'fit'}
-    <Segments label="縮放" options={Object.entries(fitCopy).map(([value, c]) => ({ value: value as keyof typeof fitCopy, ...c }))} bind:value={app.options.fit} />
-  {:else if id === 'tone'}
-    <Slider label="濃淡" min={-50} max={50} step={5} bind:value={app.options.darkness} text={darkness} />
+  {:else if id === 'fit'}{@render fit()}
+  {:else if id === 'tone'}{@render shade()}
+  {:else if id === 'more'}<div class="more">{@render fit()}{@render shade()}</div>
   {/if}
 {/snippet}
 
 {#snippet go()}
   {#if !app.batch && info && (!app.printer || app.status?.state === 'offline')}
-    <p class="offline small"><Icon name="warn" size={18} />印表機沒連線。仍可整理頁面、另存 PDF。</p>
+    <p class="offline small"><Icon name="warn" size={18} />印表機沒連線，仍可另存 PDF</p>
   {/if}
   {#if app.batch}
-    <div class="portion" role="status">
-      <strong>分批列印：已送出 {nth} / {app.batch.total} 批</strong>
-      <span class="small">{busy ? '印完後拿走紙張，再印下一批。' : `拿走印好的紙張，紙匣補滿後繼續。下一批 ${next?.sheets} 張。`}</span>
+    {#if !busy}<div class="portion" role="status">
+      {#if spoilt}
+        <strong>這一疊沒有印完</strong>
+        <span class="small">把印過的紙拿走，紙匣放新的紙，再重印。</span>
+      {:else if next?.reload}
+        <strong>第一面印好了</strong>
+        <span class="small">接下來把紙放回紙匣，印另一面。</span>
+      {:else}
+        <strong>這一疊印好了</strong>
+        <span class="small">拿走這一疊，再印下一疊 {next?.sheets} 張。</span>
+      {/if}
+    </div>{/if}
+    <div class="pair">
+      {#if next || spoilt}<button class="btn btn-line btn-big" data-act="stop-batch" onclick={() => (app.batch = null)}>不印了</button>{/if}
+    {#if spoilt && !busy}
+      <button class="btn btn-go btn-big btn-wide btn-start" data-act="redo-portion" disabled={sending} onclick={() => (app.redoBatch(), nextPortion())}><Icon name="print" />重印這一疊</button>
+    {:else}
+      <button class="btn btn-go btn-big btn-wide btn-start" data-act="next-portion" disabled={sending || busy || !next} onclick={() => (next?.reload ? (app.batch!.ask = true) : nextPortion())}>
+        <Icon name="print" />{busy || !next ? '列印中' : next.reload ? '印另一面' : '印下一疊'}
+      </button>
+    {/if}
     </div>
-    <button class="btn btn-go btn-big btn-wide btn-start" data-act="next-portion" disabled={sending || busy} onclick={nextPortion}>
-      <Icon name="print" />{busy ? '列印中' : `印第 ${nth + 1} 批`}
-    </button>
-    <button class="btn btn-line btn-wide" onclick={() => (app.batch = null)}>不印剩下的</button>
   {:else}
   {#if ready.length > 1}
     <button class="btn btn-line btn-wide" disabled={sending} onclick={printAll}>依序印出全部 {ready.length} 份文件</button>
   {/if}
   <button class="btn btn-go btn-big btn-wide btn-start" data-act="start-print" disabled={!info || invalid || sending} onclick={print}>
     <Icon name="print" />
-    {sending ? '送出中' : !info ? '列印' : `列印${busy ? '下一份　' : ' '}${chosen.length} 頁${o.copies > 1 ? ` × ${o.copies} 份` : ''}`}
+    {#if sending}送出中{:else if !info}列印
+    {:else if o.copies > 1 || (app.sides !== 'one' && chosen.length > 1)}
+      <!-- Much to say: what on the first line, how much on the second. -->
+      <span class="lines">{busy ? '再印一份文件' : app.sides !== 'one' && chosen.length > 1 ? '雙面列印' : '列印'}<small class="num">{chosen.length} 頁{o.copies > 1 ? ` × ${o.copies} 份` : ''}</small></span>
+    {:else}{busy ? '再印' : '列印'} {chosen.length} 頁{/if}
   </button>
   {/if}
 {/snippet}
@@ -215,7 +246,7 @@
           <button class="btn btn-go" onclick={() => (app.close(doc), app.pick())}>換一個檔案</button>
         </div>
       {:else if info}
-        <Pages path={info.path} pages={left} {paper} margins={o.fit === 'fit'} {tone} bind:at onorganize={() => (organizing = true)}>
+        <Pages count={left.length} {leaf} {paper} margins={o.fit === 'fit'} {tone} bind:at onorganize={() => (organizing = true)}>
           {#snippet more()}
             {#if info.kind !== 'image'}
               <button class="btn btn-line save" data-act="save-pdf" disabled={app.exporting} onclick={() => doc && app.exportDoc(doc)}>
@@ -232,19 +263,32 @@
       {/if}
     </section>
 
-    <Dock {chips} {setting} start={go} bind:open />
+    <Dock {chips} {setting} start={go} quiet={!!app.batch} bind:open />
   </div>
 {/if}
 
 {#if organizing && doc?.info}
   <Organize
-    {doc}
+    pages={left}
+    note={doc.removed.length ? `已拿掉 ${doc.removed.length} 頁，原檔不變` : ''}
+    thumb={(p) => ({ key: `${info!.path}#${p}/s`, load: () => app.api.documentPreview(info!.path, p, 320) })}
     onclose={() => (organizing = false)}
     onopen={(p) => {
       at = Math.max(0, left.indexOf(p));
       organizing = false;
     }}
-  />
+  >
+    {#snippet marks(these, others, unmark)}
+      <button class="btn btn-big danger" data-act="remove-pages" disabled={!others.length} onclick={() => (doc.removed.push(...these), unmark())}><Icon name="trash" size={20} />拿掉 {these.length} 頁</button>
+      <button class="btn btn-line btn-big" data-act="keep-pages" disabled={!others.length} onclick={() => (doc.removed.push(...others), unmark())}>只留這 {these.length} 頁</button>
+    {/snippet}
+    {#snippet rest()}
+      {#if doc.removed.length}
+        <button class="btn btn-line btn-big" data-act="restore-pages" disabled={app.exporting} onclick={() => (doc.removed = [])}>全部復原</button>
+        <button class="btn btn-line btn-big" data-act="export-pages" disabled={app.exporting} onclick={() => app.exportDoc(doc)}>{app.exporting ? '匯出中' : '另存 PDF'}</button>
+      {/if}
+    {/snippet}
+  </Organize>
 {/if}
 
 {#if doc?.asking}
@@ -267,15 +311,12 @@
   </Dialog>
 {/if}
 
-{#if large}
-  <Dialog title="這次要印 {large.sheets} 張" onclose={() => (large = null)}>
-    <p>
-      出紙匣一次只放得下約 {OUTPUT_TRAY} 張，再多會掉落或卡住。{large.sheets > PAPER_TRAY ? `紙匣也只裝得下 ${PAPER_TRAY} 張，中途需要補紙。` : ''}
-    </p>
+{#if app.batch?.ask && next?.reload}
+  <Dialog title="把紙放回去，印另一面" onclose={later}>
+    <PutBack />
     <div class="acts">
-      <button class="btn btn-go btn-big" data-act="portions" onclick={inPortions}>分 {batches(large.wanted).length} 批印（建議）</button>
-      <button class="btn btn-line btn-big" data-act="at-once" onclick={atOnce}>一次印完，我會在旁邊拿紙</button>
-      <button class="btn btn-line btn-big" onclick={() => (large = null)}>先不要印</button>
+      <button class="btn btn-go btn-big btn-start" data-act="other-side" disabled={sending} onclick={nextPortion}>放好了，印另一面</button>
+      <button class="btn btn-line btn-big" onclick={later}>等一下</button>
     </div>
   </Dialog>
 {/if}
@@ -440,12 +481,15 @@
     margin-left: auto;
     padding: 0 var(--s3);
   }
+  /* As high as the card of the running job that it takes turns with. */
   .portion {
+    align-content: center;
+    min-height: calc(1.4 * var(--t-md) + 2.8 * var(--t-sm) + 13px + 2 * var(--s3));
+    background: var(--amber-soft);
     display: grid;
     gap: 2px;
     padding: var(--s3) var(--s4);
-    border-radius: 12px;
-    background: var(--amber-soft);
+    border-radius: 16px;
   }
   /* loose sheets settle into one stack: a document being laid out page by page */
   .mill {
@@ -507,6 +551,54 @@
     gap: 6px;
     color: var(--amber-text);
     font-weight: 600;
+  }
+  .lines {
+    display: grid;
+    line-height: 1.25;
+    text-align: left;
+  }
+  .lines small {
+    font-size: var(--t-sm);
+    font-weight: 600;
+    opacity: 0.9;
+  }
+  .pair {
+    display: flex;
+    gap: var(--s2);
+  }
+  .pair .btn-line {
+    flex: none;
+    min-height: 68px;
+    padding: 0 var(--s4);
+    border-radius: 24px;
+  }
+  .pair .btn-start {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    padding: 0 var(--s3);
+  }
+  /* Too low for a page: rather none than a piece of one. What can be done with it stays. */
+  @container (max-height: 205px) {
+    .view > :global(.pages .track),
+    .view > .note {
+      display: none;
+    }
+  }
+  @container (max-height: 60px) {
+    .view > :global(.pages) {
+      display: none;
+    }
+  }
+  /* Large letters: words before pictures. */
+  @media (max-width: 719.98px) {
+    :global(:root[data-size='huge']) .save :global(svg) {
+      display: none;
+    }
+  }
+  .more {
+    display: grid;
+    gap: var(--s5);
   }
   .wall {
     margin-top: var(--s3);

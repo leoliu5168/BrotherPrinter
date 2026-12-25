@@ -13,31 +13,38 @@
 </script>
 
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
+  import JobStrip from './JobStrip.svelte';
+
+  /** The running job is shown once, where it can be seen. */
+  const narrow = new MediaQuery('max-width: 719.98px');
 
   let {
     chips,
     setting,
     start,
     above,
+    quiet = false,
     open = $bindable(''),
-  }: { chips: Chip[]; setting: Snippet<[string]>; start: Snippet; above?: Snippet; open?: string } = $props();
+  }: { chips: Chip[]; setting: Snippet<[string]>; start: Snippet; above?: Snippet; quiet?: boolean; open?: string } = $props();
   const shown = $derived(chips.find((c) => c.id === open));
 </script>
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && (open = '')} />
 
-<aside class="panel scroll">
-  <div class="all">
+<aside class="panel">
+  <div class="all scroll">
     {#each chips as c (c.id)}<div class="one">{@render setting(c.id)}</div>{/each}
   </div>
-  <div class="foot">{@render above?.()}{@render start()}</div>
+  <div class="foot">{#if !narrow.current}<JobStrip inside />{/if}{@render above?.()}{@render start()}</div>
 </aside>
 
-<div class="dock">
+<div class={['dock', { quiet }]}>
+  {#if narrow.current}<JobStrip inside />{/if}
   {@render above?.()}
-  <div class="chips" role="group" aria-label="設定" style:--c={chips.length % 3 && chips.length !== 5 ? 2 : 3}>
+  <div class={['chips', { five: chips.length === 5 }]} role="group" aria-label="設定" style:--c={chips.length % 3 && chips.length !== 5 ? 2 : 3}>
     {#each chips as c (c.id)}
       <button class={{ on: c.id === open }} data-chip={c.id} aria-label="{c.name}：{c.value}" aria-expanded={c.id === open} onclick={() => (open = open === c.id ? '' : c.id)}>
         {c.value}<Icon name="down" size={15} />
@@ -66,21 +73,22 @@
     background: var(--paper);
     box-shadow: var(--shadow-card);
   }
+  /* The settings scroll, the key below them stays. */
   .all {
+    flex: 1;
+    min-height: 0;
+    align-content: start;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s5);
-    padding: var(--s5) var(--s5) 0;
+    padding: var(--s5);
   }
   .foot {
-    position: sticky;
-    bottom: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s2);
-    margin-top: auto;
     padding: var(--s4) var(--s5) var(--s5);
-    background: var(--paper);
+    border-top: 1px solid var(--line);
   }
   .dock,
   .veil,
@@ -106,6 +114,20 @@
       display: grid;
       grid-template-columns: repeat(var(--c), minmax(0, 1fr));
       gap: var(--s2);
+    }
+    /* Two and three, without a hole. */
+    .five {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+    .five button {
+      grid-column: span 2;
+    }
+    .five button:nth-child(-n + 2) {
+      grid-column: span 3;
+    }
+    /* In the middle of something: the settings had their time, the page needs the room. */
+    .quiet .chips {
+      display: none;
     }
     .chips button {
       display: flex;
@@ -176,6 +198,17 @@
   @keyframes up {
     from {
       transform: translateY(100%);
+    }
+  }
+  /* Low screens and large letters: the running job takes the place of the settings. */
+  @media (max-width: 719.98px) and (max-height: 700px) {
+    .dock:has(:global(.strip)) .chips {
+      display: none;
+    }
+  }
+  @media (max-width: 719.98px) {
+    :global(:root:is([data-size='large'], [data-size='huge'])) .dock:has(:global(.strip)) .chips {
+      display: none;
     }
   }
 </style>

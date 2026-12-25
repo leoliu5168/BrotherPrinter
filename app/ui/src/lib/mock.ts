@@ -91,10 +91,11 @@ export function create(): Api {
     hostSsidNeedsPermission: android,
   };
 
+  type Step = [JobPhase, number, boolean?];
   let nth = 0;
   const cancelled = new Set<string>();
   const scans = new Map<string, ScannedPage & { turns: number }>();
-  function job(kind: JobUpdate['kind'], title: string, script: [JobPhase, number, boolean?][], end?: (u: JobUpdate) => void): string {
+  function job(kind: JobUpdate['kind'], title: string, script: Step[], end?: (u: JobUpdate) => void): string {
     const id = `job-${++nth}`;
     const began = Date.now();
     const u: JobUpdate = { id, kind, title, phase: 'queued', progress: null, page: null, pages: null, error: null, scanned: [], elapsedMs: 0 };
@@ -209,7 +210,7 @@ export function create(): Api {
       if (['doc', 'xls', 'ppt'].includes(ext)) throw { code: 'unsupportedFile', detail: 'pre-2007 Office format' };
       if (name.includes('密碼') && password !== '1234') throw { code: 'passwordProtected', detail: '' };
       const kind = ({ docx: 'word', pptx: 'powerPoint', xlsx: 'excel', txt: 'text', jpg: 'image', png: 'image' } as const)[ext as 'docx'] ?? 'pdf';
-      return { path, sourcePath: path, title: name, pages: (kind as string) === 'image' ? 1 : 12, kind, fidelity: office ? 'approximate' : 'exact' };
+      return { path, sourcePath: path, title: name, pages: (kind as string) === 'image' ? 1 : Number(query.get('pages') ?? 12), kind, fidelity: office ? 'approximate' : 'exact' };
     },
     cancelDocument: async () => stopDocument(),
     async exportDocument(_path, _pages, name) {
@@ -224,11 +225,18 @@ export function create(): Api {
     startPrint: async (r) => job('print', r.title, [['waking', 7000], ['connecting', 300], ['rendering', 200], ['sending', 9000, true]]),
     startScan: async (r) =>
       job('scan', '', [['waking', 7000], ['connecting', 500], ['scanning', 6000, true], ['processing', 500]], (u) => {
-        const page = { id: `scan-${++nth}`, path: '', width: 2480, height: 3508, dpi: r.dpi, bytes: Math.round(2.3e6 * (r.dpi / 300) ** 2), turns: 0 };
-        scans.set(page.id, page);
-        u.scanned = [page];
+        // ?scans=200: a whole book at once.
+        u.scanned = Array.from({ length: Number(query.get('scans') ?? 1) }, () => {
+          const page = { id: `scan-${++nth}`, path: '', width: 2480, height: 3508, dpi: r.dpi, bytes: Math.round(2.3e6 * (r.dpi / 300) ** 2), turns: 0 };
+          scans.set(page.id, page);
+          return page;
+        });
       }),
-    startCopy: async () => job('copy', '', [['waking', 7000], ['connecting', 500], ['scanning', 5000, true], ['processing', 400], ['sending', 4000, true]]),
+    startCopy: async (r) => {
+      const scan: Step[] = r.side === 'finish' ? [] : [['scanning', 5000, true], ['processing', 400]];
+      const print: Step[] = r.side === 'front' ? [] : [['sending', 4000, true]];
+      return job('copy', '', [['waking', 7000], ['connecting', 500], ...scan, ...print]);
+    },
     printScanned: async () => job('print', '', [['connecting', 300], ['sending', 5000, true]]),
     cancelJob: async (id) => void cancelled.add(id),
     async pageImage(id, maxPx) {

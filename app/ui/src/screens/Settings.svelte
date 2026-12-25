@@ -42,13 +42,11 @@
   <Check />
 
   <section class="card">
-    {#if app.android}
+    {#if app.android && app.printService === false}
       <div class="row">
-        <Icon name="file" size={26} />
-        <span class="grow"><strong>從其他 App 列印</strong><small>{app.printService === true ? '已開啟' : '在 Word、相簿直接列印'}</small></span>
-        {#if app.printService !== true}
-          <button class="btn btn-go" onclick={() => app.run(app.api.openPrintServiceSettings())}>{app.printService === false ? '開啟' : '檢查'}</button>
-        {/if}
+        <Icon name="warn" size={26} />
+        <span class="grow"><strong>其他 App 選不到這台印表機</strong><small>手機把列印服務關掉了</small></span>
+        <button class="btn btn-go" onclick={() => app.run(app.api.openPrintServiceSettings())}>開啟</button>
       </div>
     {/if}
     <div class="theme">

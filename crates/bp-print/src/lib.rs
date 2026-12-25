@@ -121,8 +121,8 @@ pub async fn print_document(target: SocketAddr, req: &PrintRequest, password: Op
             let document = Document::open(&path, password.as_deref())?;
             let count = document.page_count();
             let mut pages = options.pages;
-            pages.retain(|p| (1..=count).contains(p));
-            if pages.is_empty() {
+            pages.retain(|p| *p <= count);
+            if pages.iter().all(|p| *p == 0) {
                 pages = (1..=count).collect();
             }
             let placement = match options.fit {
@@ -134,6 +134,7 @@ pub async fn print_document(target: SocketAddr, req: &PrintRequest, password: Op
                 quality: options.quality,
                 copies: options.copies,
                 pages,
+                turned: options.turned,
                 placement,
                 darkness: options.darkness,
                 levels: Levels::DOCUMENT,
@@ -158,6 +159,7 @@ pub async fn print_gray(
         quality: options.quality,
         copies: options.copies,
         pages: vec![1],
+        turned: options.turned,
         placement: Placement::Corner { zoom: f64::from(zoom_percent.clamp(25, 400)) / 100.0 },
         darkness: options.darkness,
         levels: Levels::COPY,

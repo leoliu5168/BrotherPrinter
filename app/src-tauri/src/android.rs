@@ -201,6 +201,7 @@ fn answer(engine: &'static Engine, command: &str, args: Value) -> Result<Value> 
                 copies: wanted.copies,
                 fit: FitMode::Actual,
                 pages: Vec::new(),
+                turned: false,
                 darkness: 0,
             };
             // Held until the job is on the list, so that its first event finds it there.

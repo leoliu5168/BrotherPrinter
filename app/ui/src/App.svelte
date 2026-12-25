@@ -87,7 +87,8 @@
         <Settings />
       {/if}
     </main>
-    <JobStrip />
+    <!-- Screens with a start key have it next to that key, so that the key never moves. -->
+    {#if app.choosing || !(app.screen === 'copy' || app.screen === 'scan' || (app.screen === 'print' && app.docs.length))}<JobStrip />{/if}
     <Notice />
     {#if app.dragging}
       <div class="drop fade"><div><Icon name="file" size={48} /><strong>放開就能預覽列印</strong><span>PDF、圖片、Word、PowerPoint、Excel</span></div></div>
