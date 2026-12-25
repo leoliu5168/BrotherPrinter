@@ -212,6 +212,10 @@ export function create(): Api {
       return { path, sourcePath: path, title: name, pages: (kind as string) === 'image' ? 1 : 12, kind, fidelity: office ? 'approximate' : 'exact' };
     },
     cancelDocument: async () => stopDocument(),
+    async exportDocument(_path, _pages, name) {
+      await sleep(900);
+      return `下載/SwiftPrint/${name}.pdf`;
+    },
     closeDocuments: async () => {},
     async documentPreview(path, page, maxPx) {
       await sleep(180);

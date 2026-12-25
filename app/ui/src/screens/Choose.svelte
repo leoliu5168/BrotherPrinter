@@ -32,7 +32,7 @@
 
 <div class="choose scroll">
   <div class="art">
-    <Machine activity={app.searching ? 'searching' : empty ? 'offline' : 'idle'} text={app.printers.length ? 'Ready' : ''} label="印表機插圖" />
+    <Machine activity={app.searching ? 'searching' : empty ? 'offline' : 'idle'} label="印表機插圖" />
   </div>
   <div class="body">
     <h1>
@@ -64,7 +64,8 @@
 
     <div class="again">
       <button class="btn {empty ? 'btn-go' : 'btn-line'}" disabled={app.searching} onclick={() => app.search()}><Icon name="search" size={20} />{app.searching ? '搜尋中' : '再找一次'}</button>
-      {#if app.printer}<button class="btn btn-quiet" onclick={() => (app.choosing = false)}>不換了</button>{/if}
+      {#if app.printer}<button class="btn btn-quiet" onclick={() => (app.choosing = false)}>不換了</button>
+      {:else}<button class="btn btn-quiet" data-act="without-printer" onclick={() => app.go('print')}>先不連印表機，只整理 PDF</button>{/if}
     </div>
 
     <details open={empty}>

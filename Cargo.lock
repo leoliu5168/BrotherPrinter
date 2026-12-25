@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "bp-engine"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bp-net",
  "bp-office",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "bp-net"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bp-types",
  "if-addrs",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "bp-office"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bp-types",
  "comemo",
@@ -350,10 +350,11 @@ dependencies = [
 
 [[package]]
 name = "bp-print"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bp-types",
  "hayro 0.10.0",
+ "hayro-write 0.11.0",
  "image",
  "jpeg-encoder",
  "libc",
@@ -369,11 +370,11 @@ dependencies = [
 
 [[package]]
 name = "bp-sti"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "bp-types"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -383,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "bp-windows"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bp-print",
  "bp-types",
@@ -1496,7 +1497,19 @@ checksum = "a0b3db92c4917aad24ff30d61413a9a7509ae88b27aee1ae34eff881e1d2723a"
 dependencies = [
  "flate2",
  "hayro-syntax 0.7.2",
- "pdf-writer",
+ "pdf-writer 0.15.0",
+]
+
+[[package]]
+name = "hayro-write"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1104fd75c1c07694f8ba3bb86da1312754776f6da2009b190f7451208203c53b"
+dependencies = [
+ "flate2",
+ "hayro-syntax 0.10.0",
+ "pdf-writer 0.16.0",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -1952,11 +1965,11 @@ dependencies = [
  "flate2",
  "float-cmp",
  "gif",
- "hayro-write",
+ "hayro-write 0.7.0",
  "image-webp",
  "imagesize",
  "indexmap",
- "pdf-writer",
+ "pdf-writer 0.15.0",
  "png",
  "rayon",
  "rustc-hash",
@@ -2518,6 +2531,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf-writer"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ebae694e2aa3805ba367e04697e9b41ebe8954ef86ae32b69534f4829899f3d"
+dependencies = [
+ "bitflags",
+ "itoa",
+ "memchr",
+ "ryu",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2749,7 +2774,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "printer-sim"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "jpeg-encoder",
  "tokio",

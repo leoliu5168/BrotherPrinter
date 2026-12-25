@@ -577,3 +577,27 @@ async fn a_large_pdf_opens_without_being_read_as_a_whole() {
     assert!(image.get_pixel(20, 80).0[0] < 20 && image.get_pixel(80, 20).0[0] > 235);
     std::fs::remove_file(path).unwrap();
 }
+
+#[tokio::test]
+async fn chosen_pages_become_a_file_of_their_own() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/locked-aes256.pdf");
+    let before = std::fs::read(&source).unwrap();
+    let dest = std::env::temp_dir().join(format!("bp-print-pages-{}.pdf", std::process::id()));
+    export_pages(&source, Some("secret-123"), &[2], &dest).await.unwrap();
+    // Opens without the password, and shows just what page 2 of the original shows.
+    assert_eq!(document_info(&dest, None).await.unwrap().pages, 1);
+    let was = render_preview(&source, Some("secret-123"), 2, 300).await.unwrap();
+    let is = render_preview(&dest, None, 1, 300).await.unwrap();
+    let (was, is) = (image::load_from_memory(&was).unwrap().to_luma8(), image::load_from_memory(&is).unwrap().to_luma8());
+    assert_eq!(was.dimensions(), is.dimensions());
+    assert!(was.pixels().zip(is.pixels()).all(|(a, b)| a.0[0].abs_diff(b.0[0]) < 3));
+    assert!(was.pixels().any(|p| p.0[0] < 50), "the page is not empty");
+    // The other page is not hidden in it, and the original is as it was.
+    export_pages(&source, Some("secret-123"), &[2, 1], &dest).await.unwrap();
+    assert_eq!(document_info(&dest, None).await.unwrap().pages, 2);
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+    for (pages, code) in [(vec![], ErrorCode::Internal), (vec![3], ErrorCode::Internal), (vec![0], ErrorCode::Internal)] {
+        assert_eq!(export_pages(&source, Some("secret-123"), &pages, &dest).await.unwrap_err().code, code);
+    }
+    std::fs::remove_file(dest).unwrap();
+}

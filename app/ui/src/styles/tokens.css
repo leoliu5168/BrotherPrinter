@@ -124,7 +124,7 @@
   --spring: cubic-bezier(0.3, 1.45, 0.5, 1);
 
   /* frame */
-  --rail: 88px;
+  --rail: 100px;
   --strip: 56px;
   --tabs: 0px;
   --safe-t: env(safe-area-inset-top, 0px);
@@ -205,4 +205,24 @@
     --rail: 0px;
     --tabs: 66px;
   }
+}
+
+/* Larger letters, for tired eyes. Everything that holds text grows with them. */
+:root[data-size='large'] {
+  --t-xs: 14px;
+  --t-sm: 16px;
+  --t-md: 18px;
+  --t-lg: 20px;
+  --t-xl: 24px;
+  --t-2xl: 31px;
+  --tap: 52px;
+}
+:root[data-size='huge'] {
+  --t-xs: 16px;
+  --t-sm: 18px;
+  --t-md: 20px;
+  --t-lg: 23px;
+  --t-xl: 27px;
+  --t-2xl: 35px;
+  --tap: 58px;
 }

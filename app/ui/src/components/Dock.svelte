@@ -37,7 +37,7 @@
 
 <div class="dock">
   {@render above?.()}
-  <div class="chips" role="group" aria-label="設定">
+  <div class="chips" role="group" aria-label="設定" style:--c={chips.length % 3 && chips.length !== 5 ? 2 : 3}>
     {#each chips as c (c.id)}
       <button class={{ on: c.id === open }} data-chip={c.id} aria-label="{c.name}：{c.value}" aria-expanded={c.id === open} onclick={() => (open = open === c.id ? '' : c.id)}>
         {c.value}<Icon name="down" size={15} />
@@ -96,24 +96,25 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr);
       gap: var(--s3);
-      padding: var(--s4) var(--s4) var(--s4);
-      border-radius: 26px 26px 0 0;
+      margin: 0 12px;
+      padding: var(--s3);
+      border-radius: 27px;
       background: var(--paper);
-      box-shadow: 0 -6px 24px rgb(0 0 0 / 10%);
+      box-shadow: var(--shadow-card);
     }
     .chips {
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(var(--c), minmax(0, 1fr));
       gap: var(--s2);
     }
     .chips button {
-      flex: 1 0 auto;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 5px;
       min-height: 44px;
-      padding: 0 10px 0 12px;
+      min-width: 0;
+      padding: 0 8px;
       border-radius: 22px;
       background: var(--sunk);
       font-weight: 600;

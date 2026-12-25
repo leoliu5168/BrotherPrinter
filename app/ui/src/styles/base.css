@@ -169,6 +169,13 @@ img {
   font-size: var(--t-lg);
   border-radius: 17px;
 }
+/* The one key everybody looks for. */
+.btn-start {
+  min-height: 68px;
+  font-size: var(--t-xl);
+  border-radius: 21px;
+  gap: var(--s3);
+}
 .btn-wide {
   width: 100%;
 }

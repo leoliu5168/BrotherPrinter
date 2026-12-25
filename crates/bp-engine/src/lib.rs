@@ -211,6 +211,13 @@ impl Engine {
         self.inner.documents.cancel();
     }
 
+    /// These pages of an opened document as a PDF of their own.
+    pub async fn export_document(&self, path: &Path, pages: &[u32], dest: &Path) -> Result<PathBuf> {
+        let password = self.inner.documents.password(path);
+        bp_print::export_pages(path, password.as_deref(), pages, dest).await?;
+        Ok(dest.to_path_buf())
+    }
+
     pub async fn document_preview(&self, path: &Path, page: u32, max_px: u32) -> Result<Vec<u8>> {
         let password = self.inner.documents.password(path);
         bp_print::render_preview(path, password.as_deref(), page, max_px.clamp(16, 4096)).await

@@ -188,7 +188,7 @@
       {/if}
     {/snippet}
     {#snippet start()}
-      <button class="btn {pages.length ? 'btn-line' : 'btn-go'} btn-big btn-wide" data-act="start-scan" disabled={running} onclick={scan}>
+      <button class="btn {pages.length ? 'btn-line' : 'btn-go'} btn-big btn-wide btn-start" data-act="start-scan" disabled={running} onclick={scan}>
         <Icon name="scan" />{running ? '掃描中' : pages.length ? '再掃一頁' : '開始掃描'}
       </button>
     {/snippet}
@@ -226,6 +226,7 @@
   }
   .stage {
     min-height: 0;
+    container-type: size;
   }
   .intro {
     min-height: 100%;
@@ -237,7 +238,7 @@
     text-align: center;
   }
   .art {
-    width: min(100%, 380px, 52vh);
+    width: min(86cqw, 380px, 56cqh);
   }
   .say {
     max-width: 30em;
@@ -385,7 +386,7 @@
       gap: var(--s4);
     }
     .art {
-      width: min(74%, 38vh);
+      width: min(74cqw, 50cqh);
     }
     .say {
       min-height: 84px;

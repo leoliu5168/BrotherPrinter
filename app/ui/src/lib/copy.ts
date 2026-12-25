@@ -180,6 +180,20 @@ export function jobTitle(job: JobUpdate): string {
   return job.title || jobKindCopy[job.kind];
 }
 
+/** The way of a job in steps that people know. */
+const STEPS: Record<Exclude<JobKind, 'setup'>, JobPhase[][]> = {
+  print: [['waking', 'connecting'], ['rendering'], ['sending']],
+  scan: [['waking', 'connecting'], ['scanning'], ['processing']],
+  copy: [['waking', 'connecting'], ['scanning'], ['processing', 'rendering'], ['sending']],
+};
+/** How many steps there are and which one it is at; past the last when done. */
+export function stepsOf(job: JobUpdate): { count: number; at: number } {
+  if (job.kind === 'setup') return { count: 1, at: 0 };
+  const steps = STEPS[job.kind];
+  const at = job.phase === 'done' ? steps.length : steps.findIndex((s) => s.includes(job.phase));
+  return { count: steps.length, at: Math.max(0, at) };
+}
+
 /** Second line of the status strip: page facts, or the reason for the wait. */
 export function jobLine(job: JobUpdate, seconds: number): string {
   const phase =

@@ -21,6 +21,7 @@ export function create(): Api {
     pickFiles: () => invoke('pick_files'),
     documentInfo: (path, password) => invoke('document_info', { path, password }),
     cancelDocument: () => invoke('cancel_document'),
+    exportDocument: (path, pages, name) => invoke('export_document', { path, pages, name }),
     closeDocuments: (paths) => invoke('close_documents', { paths }),
     documentPreview: (path, page, maxPx) => image('image/png', 'document_preview', { path, page, maxPx }),
     startPrint: (request) => invoke('start_print', { request }),

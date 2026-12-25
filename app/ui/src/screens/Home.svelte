@@ -49,7 +49,7 @@
       <h2 class="ellipsis">{app.printer?.name ?? '印表機'}</h2>
       <span class="state"><i></i>{moodText[mood]}</span>
     </header>
-    <div class="machine"><Machine {activity} text={online ? s?.panelText : ''} label={describe(s)} /></div>
+    <div class="machine"><Machine {activity} label={describe(s)} /></div>
     <div class="say" aria-live="polite">
       <h1 class={{ bad }}>{said.title}</h1>
       <p class="muted">{said.hint}</p>
@@ -59,7 +59,7 @@
       {/if}
     </div>
     <div class="actions">
-      <button class="act print" data-act="print" onclick={() => app.go('print')}><span class="tile"><Icon name="print" size={28} /></span><strong>列印</strong><span class="what">PDF、Word、照片</span></button>
+      <button class="act print" data-act="print" onclick={() => app.go('print')}><span class="tile"><Icon name="print" size={34} /></span><strong>列印</strong><span class="what">文件、照片</span><span class="next"><Icon name="right" size={26} /></span></button>
       <button class="act copy" data-act="copy" onclick={() => app.go('copy')}><span class="tile"><Icon name="copy" size={28} /></span><strong>影印</strong><span class="what">放上原稿就印</span></button>
       <button class="act scan" data-act="scan" onclick={() => app.go('scan')}><span class="tile"><Icon name="scan" size={28} /></span><strong>掃描</strong><span class="what">存成 PDF 或圖片</span></button>
     </div>
@@ -98,6 +98,7 @@
             {/if}
           </dd>
         </div>
+        {#if online && s?.panelText}<div><dt>面板顯示</dt><dd class="ellipsis">{s.panelText}</dd></div>{/if}
         <div><dt>印表機位址</dt><dd class="num selectable">{app.printer?.ip ?? ''}</dd></div>
       </dl>
     </details>
@@ -217,9 +218,9 @@
   }
   .actions {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: 1.35fr 1fr 1fr;
     gap: var(--s3);
-    width: min(100%, 660px);
+    width: min(100%, 700px);
   }
   .act {
     --hue: var(--print);
@@ -234,6 +235,34 @@
     box-shadow: var(--shadow-card);
     transition: transform var(--mid) var(--ease);
     animation: arrive 380ms var(--ease) backwards;
+  }
+  /* Used most, so it is seen first. */
+  .act.print {
+    grid-template-columns: auto 1fr auto;
+    column-gap: var(--s4);
+    background: linear-gradient(150deg, var(--go-2), var(--go) 70%);
+    color: var(--go-ink);
+    box-shadow: var(--shadow-go);
+  }
+  .act.print .tile {
+    width: 68px;
+    height: 68px;
+    border-radius: 22px;
+    background: rgb(255 255 255 / 20%);
+    color: inherit;
+  }
+  .act.print strong {
+    font-size: var(--t-xl);
+  }
+  .act.print .what {
+    color: inherit;
+    opacity: 0.92;
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .next {
+    grid-area: 1 / 3 / 3 / 4;
+    opacity: 0.85;
   }
   .copy {
     --hue: var(--copy);
@@ -441,12 +470,9 @@
     .act.print {
       grid-column: 1 / 3;
     }
-    .act.print .tile {
-      width: 60px;
-      height: 60px;
-      border-radius: 20px;
-      background: linear-gradient(160deg, var(--go-2), var(--go));
-      color: var(--go-ink);
+    .act.print {
+      min-height: 116px;
+      padding: var(--s4) var(--s5) var(--s4) var(--s4);
     }
     .act:not(.print) {
       grid-template-columns: 1fr;

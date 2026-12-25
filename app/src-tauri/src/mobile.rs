@@ -3,7 +3,7 @@
 use crate::android::print_service_connected;
 use crate::{commands, files, lock, page_gone, window, ShellExt};
 use bp_types::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use tauri::{AppHandle, Builder, Manager, RunEvent, WindowEvent, Wry};
@@ -89,6 +89,13 @@ pub async fn export_report(app: &AppHandle) -> Result<Option<String>> {
     let dest = files::new_export_folder(&shell.cache)?.join(format!("{}.txt", files::REPORT));
     let path = shell.engine.export_report(&dest).await?;
     to_downloads(app, &[path]).await
+}
+
+pub async fn export_document(app: &AppHandle, path: &Path, pages: &[u32], name: &str) -> Result<Option<String>> {
+    let shell = app.shell();
+    let dest = files::new_export_folder(&shell.cache)?.join(format!("{name}.pdf"));
+    let made = shell.engine.export_document(path, pages, &dest).await?;
+    to_downloads(app, &[made]).await
 }
 
 pub async fn open_saved(app: &AppHandle) -> Result<()> {

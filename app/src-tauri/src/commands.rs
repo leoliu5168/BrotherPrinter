@@ -43,6 +43,7 @@ pub fn all() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         rotate_page,
         delete_page,
         save_scan,
+        export_document,
         close_documents,
         share_scan,
         start_diagnostics,
@@ -160,6 +161,13 @@ async fn pick_files(app: AppHandle) -> Result<Vec<PathBuf>> {
 async fn document_info(shell: State<'_, Shell>, path: PathBuf, password: Option<String>) -> Result<DocumentInfo> {
     shell.allowed.check(&path)?;
     shell.engine.document_info(&path, password.as_deref()).await
+}
+
+/// The pages that are left after some were taken out, as a new file. The document stays as it is.
+#[tauri::command]
+async fn export_document(app: AppHandle, path: PathBuf, pages: Vec<u32>, name: String) -> Result<Option<String>> {
+    app.shell().allowed.check(&path)?;
+    system::export_document(&app, &path, &pages, &files::safe_name(&name)).await
 }
 
 /// The user has put these documents away. A job may still need them; then they go at the next start.

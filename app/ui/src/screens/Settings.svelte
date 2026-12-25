@@ -2,6 +2,7 @@
   import Icon from '../components/Icon.svelte';
   import Segments from '../components/Segments.svelte';
   import { themeCopy } from '../lib/copy';
+  import { size, sizeCopy, type TextSize } from '../lib/size.svelte';
   import { app } from '../lib/store.svelte';
   import type { Theme } from '../lib/types';
   import Check from './Check.svelte';
@@ -51,6 +52,9 @@
       </div>
     {/if}
     <div class="theme">
+      <Segments label="文字大小" options={Object.entries(sizeCopy).map(([value, title]) => ({ value: value as TextSize, title }))} bind:value={() => size.value, (v) => size.set(v)} />
+    </div>
+    <div class="theme">
       <Segments label="外觀" options={Object.entries(themeCopy).map(([value, title]) => ({ value: value as Theme, title }))} bind:value={theme.value} />
     </div>
   </section>
@@ -78,7 +82,7 @@
     border-radius: 16px;
     background: var(--paper);
   }
-  .page :global(.row) {
+  .page :global(.card > .row) {
     display: flex;
     align-items: center;
     gap: var(--s4);
@@ -92,7 +96,7 @@
   .theme:first-child {
     border: 0;
   }
-  .page :global(.row > svg) {
+  .page :global(.card > .row > svg) {
     flex: none;
     color: var(--go-text);
   }
@@ -102,7 +106,7 @@
     display: grid;
     line-height: 1.4;
   }
-  .page :global(.row .btn) {
+  .page :global(.card > .row > .btn) {
     flex: none;
   }
   .page :global(small) {

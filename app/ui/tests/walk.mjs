@@ -76,6 +76,34 @@ async function tour(size, theme) {
     await a.page.click('[data-act=pick]');
     await look(a, `${tag}-print-opening`);
     await a.page.waitForSelector('.paper img');
+    // Swipe to the next page.
+    const track = await a.page.locator('.track').boundingBox();
+    const y = track.y + track.height / 2;
+    await a.page.mouse.move(track.x + track.width * 0.8, y);
+    await a.page.mouse.down();
+    for (const part of [0.7, 0.5, 0.3]) await a.page.mouse.move(track.x + track.width * part, y);
+    await a.page.mouse.up();
+    await a.page.waitForFunction(() => document.querySelector('[data-act=organize] .num').textContent.startsWith('2 /'));
+    await a.page.waitForFunction(() => document.querySelectorAll('.slide .paper img').length >= 2);
+    if ((await a.page.locator('.slide').count()) > 5) problems.push(`${size}: too many pages exist at once`);
+    // Take pages out of this print, and bring them back.
+    await a.page.click('[data-act=organize]');
+    await a.page.click('[aria-label="第 2 頁"]');
+    await a.page.click('[aria-label="第 5 頁"]', { modifiers: ['Shift'] });
+    await a.page.waitForTimeout(500);
+    await look(a, `${tag}-organize`);
+    await a.page.click('[data-act=remove-pages]');
+    await a.page.click('[data-act=organize-done]');
+    await a.page.waitForFunction(() => document.querySelector('[data-act=organize] .num').textContent.endsWith('/ 8'));
+    const says = (await a.page.textContent('[data-act=start-print] >> visible=true')).trim();
+    if (!says.startsWith('列印 8 頁')) problems.push(`${size}: removed pages would be printed: ${says}`);
+    await a.page.click('[data-act=organize]');
+    await a.page.click('[data-act=export-pages]');
+    await a.page.waitForSelector('text=/_PrinterModify\\.pdf/');
+    await look(a, `${tag}-organize-exported`);
+    await a.page.click('[data-act=restore-pages]');
+    await a.page.click('[data-act=organize-done]');
+    await a.page.waitForFunction(() => document.querySelector('[data-act=organize] .num').textContent.endsWith('/ 12'));
     await look(a, `${tag}-print-ready`);
     if (size === 'phone') {
       await a.page.click('[data-chip=pages]');
@@ -89,6 +117,14 @@ async function tour(size, theme) {
     await look(a, `${tag}-home-printing`);
     await nav(a.page, 'settings');
     await look(a, `${tag}-settings`);
+    // The largest letters must fit everywhere.
+    await a.page.click('text=特大');
+    for (const id of ['settings', 'home', 'print', 'copy', 'scan', 'settings']) {
+      await nav(a.page, id);
+      await a.page.waitForTimeout(350);
+      await look(a, `${tag}-huge-${id}`);
+    }
+    await a.page.click('text=標準 >> nth=0');
     await a.page.click('[data-act=export-report]');
     await a.page.waitForTimeout(500);
     await look(a, `${tag}-settings-exporting`);
@@ -143,7 +179,7 @@ async function tour(size, theme) {
     await look(a, `${tag}-check-bad`);
     await nav(a.page, 'copy');
     await a.page.click('[data-act=start-copy] >> visible=true');
-    await a.page.waitForSelector('.dot.failed');
+    await a.page.waitForSelector('.mark.no');
     await look(a, `${tag}-job-failed`);
     await a.close();
   })());
@@ -173,6 +209,18 @@ async function tour(size, theme) {
     await a.page.waitForSelector('[role=alert]');
     await look(a, `${tag}-print-failed`);
     await a.close();
+    // Without any printer the documents still work.
+    for (const scenario of ['offline', 'noPrinter']) {
+      const d = await say(`scenario=${scenario}`);
+      if (await d.page.isVisible('[data-act=without-printer]')) await d.page.click('[data-act=without-printer]');
+      else await nav(d.page, 'print');
+      await d.page.click('[data-act=pick]');
+      await d.page.waitForSelector('.paper img');
+      await d.page.click('[data-act=save-pdf]');
+      await d.page.waitForSelector('text=/_PrinterModify\\.pdf/');
+      await look(d, `${tag}-print-without-${scenario}`);
+      await d.close();
+    }
     const c = await say('scenario=ready&pick=合約（密碼）.pdf');
     await nav(c.page, 'print');
     await c.page.click('[data-act=pick]');
@@ -184,6 +232,9 @@ async function tour(size, theme) {
     await c.page.fill('[aria-label="PDF 密碼"]', '1234');
     await c.page.press('[aria-label="PDF 密碼"]', 'Enter');
     await c.page.waitForSelector('.paper img');
+    if (!(await c.page.isVisible('text=存成無密碼'))) problems.push(`${size}: no way to save without the password`);
+    await c.page.click('[data-act=save-pdf]');
+    await c.page.waitForSelector('text=/_PrinterModify\\.pdf/');
     if (await c.page.isVisible('dialog')) problems.push(`${size}: the password window stays`);
     // More paper than the tray holds: portions.
     if (size === 'phone') await c.page.click('[data-chip=copies]');

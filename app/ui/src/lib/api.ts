@@ -73,6 +73,8 @@ export interface Api {
   exportReport(): Promise<string | null>;
   /** Shows the file that was saved last in its folder. */
   openSaved(): Promise<void>;
+  /** These pages as a new PDF; null when the user backs out. */
+  exportDocument(path: string, pages: number[], name: string): Promise<string | null>;
   /** They are put away: copies that were made of them can go. */
   closeDocuments(paths: string[]): Promise<void>;
   /** Android: can other apps print through us? null when the system does not say. */

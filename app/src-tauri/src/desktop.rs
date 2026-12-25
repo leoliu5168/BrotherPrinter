@@ -130,6 +130,19 @@ pub async fn save_scan(app: &AppHandle, page_ids: &[String], format: ExportForma
     Ok(Some(first.display().to_string()))
 }
 
+pub async fn export_document(app: &AppHandle, path: &Path, pages: &[u32], name: &str) -> Result<Option<String>> {
+    let Some(dest) = ask_place(app, "匯出新檔", name, "PDF 文件", "pdf").await? else {
+        return Ok(None);
+    };
+    // The file that is being read must not be written over.
+    if dest.canonicalize().is_ok_and(|d| path.canonicalize().is_ok_and(|p| p == d)) {
+        return Err(AppError::new(ErrorCode::FileAccess, "this is the original file, please choose another name"));
+    }
+    let made = app.shell().engine.export_document(path, pages, &dest).await?;
+    *crate::lock(&app.shell().saved) = Some(made.clone());
+    Ok(Some(made.display().to_string()))
+}
+
 /// Shows what was saved last in its folder, ready to be copied.
 pub async fn open_saved(app: &AppHandle) -> Result<()> {
     let saved = crate::lock(&app.shell().saved).clone();

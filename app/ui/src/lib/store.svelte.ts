@@ -38,6 +38,10 @@ export interface OpenDoc {
   /** The password window is open for it, also while a password is being tried. */
   asking: boolean;
   since: number;
+  /** It needed a password, so a copy without one can be of use. */
+  unlocked: boolean;
+  /** Pages the user has taken out of this print. The file itself stays as it is. */
+  removed: number[];
   info: DocumentInfo | null;
   error: AppError | null;
 }
@@ -251,6 +255,8 @@ class Store {
         wrongPassword: false,
         asking: false,
         since: Date.now(),
+        unlocked: false,
+        removed: [],
         info: null,
         error: null,
       }),
@@ -276,6 +282,7 @@ class Store {
         doc.info = info;
         doc.name = info.title;
         doc.state = 'ready';
+        doc.unlocked = doc.asking;
         doc.asking = false;
       } catch (e) {
         doc.error = toAppError(e);
@@ -298,6 +305,19 @@ class Store {
     doc.password = password;
     doc.state = 'opening';
     void this.#load();
+  }
+
+  /** Works without any printer. 報告.docx -> 報告_PrinterModify.pdf */
+  exporting = $state(false);
+  async exportDoc(doc: OpenDoc) {
+    if (!doc.info || this.exporting) return;
+    this.exporting = true;
+    const gone = new Set(doc.removed);
+    const pages = Array.from({ length: doc.info.pages }, (_, i) => i + 1).filter((p) => !gone.has(p));
+    const name = `${doc.name.replace(/\.[a-z0-9]{1,5}$/i, '')}_PrinterModify`;
+    const place = await this.run(this.api.exportDocument(doc.info.path, pages, name));
+    this.exporting = false;
+    if (place) this.tell(`已存到 ${place}`, null, true);
   }
 
   close(doc: OpenDoc) {

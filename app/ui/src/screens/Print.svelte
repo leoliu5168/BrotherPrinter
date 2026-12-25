@@ -2,53 +2,58 @@
   import Dialog from '../components/Dialog.svelte';
   import Dock from '../components/Dock.svelte';
   import Icon from '../components/Icon.svelte';
+  import Organize from '../components/Organize.svelte';
+  import Pages from '../components/Pages.svelte';
   import Papers from '../components/Papers.svelte';
-  import Picture from '../components/Picture.svelte';
   import Segments from '../components/Segments.svelte';
   import Slider from '../components/Slider.svelte';
   import Stepper from '../components/Stepper.svelte';
   import { batches, OUTPUT_TRAY, PAPER_TRAY } from '../lib/batches';
   import { convertCopy, docKindCopy, errorCopy, fitCopy, paperCopy, paperMm, qualityCopy } from '../lib/copy';
   import { formatPages, parsePages } from '../lib/pageRange';
-  import { app, isFinal } from '../lib/store.svelte';
+  import { app, isFinal, type OpenDoc } from '../lib/store.svelte';
   import type { PaperSize } from '../lib/types';
 
   const doc = $derived(app.doc);
   const info = $derived(doc?.info ?? null);
   const o = $derived(app.options);
-  let page = $state(1);
+  /** Where the preview is, among the pages that are left. */
+  let at = $state(0);
+  let organizing = $state(false);
   let range = $state('');
   let some = $state(false);
   let sending = $state(false);
   let open = $state('');
-  let shape = $state({ width: 210, height: 297 });
 
   const picked = $derived(some && info ? parsePages(range, info.pages) : { pages: [], bad: [], clipped: false });
-  const chosen = $derived(some && picked.pages.length ? picked.pages : info ? Array.from({ length: info.pages }, (_, i) => i + 1) : []);
-  const invalid = $derived(some && (picked.bad.length > 0 || (range.trim() !== '' && picked.pages.length === 0)));
+  const kept = (d: OpenDoc) => {
+    const gone = new Set(d.removed);
+    return Array.from({ length: d.info?.pages ?? 0 }, (_, i) => i + 1).filter((p) => !gone.has(p));
+  };
+  const left = $derived(doc?.info ? kept(doc) : []);
+  const chosen = $derived(some && picked.pages.length ? picked.pages.filter((p) => !doc?.removed.includes(p)) : left);
+  const invalid = $derived(some && (picked.bad.length > 0 || (range.trim() !== '' && chosen.length === 0)));
   const ready = $derived(app.docs.filter((d) => d.state === 'ready'));
   const seconds = $derived(doc ? (app.now - doc.since) / 1000 : 0);
 
   // A new document starts at its first page with all pages selected.
   $effect(() => {
     void doc?.path;
-    page = 1;
+    at = 0;
+    organizing = false;
     some = false;
     range = '';
   });
 
-  // The paper lies the way the page does: the printer turns wide pages by itself.
   const paper = $derived.by(() => {
     const [w, h] = paperMm[o.paper as PaperSize];
-    return shape.width > shape.height ? { w: h, h: w } : { w, h };
+    return { w, h };
   });
-  const margin = $derived(o.fit === 'fit' ? `${(5.6 / paper.h) * 100}% ${(2.8 / paper.w) * 100}% ${(2.8 / paper.h) * 100}%` : '0');
   const tone = $derived(`grayscale(1) brightness(${1 - o.darkness / 160}) contrast(${1 + o.darkness / 200})`);
 
   type Wanted = Parameters<typeof batches>[0];
   /** Waits for the user's word when there is more paper than the machine holds. */
   let large = $state<{ wanted: Wanted; sheets: number } | null>(null);
-  const every = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
   async function send(parts: Wanted) {
     sending = true;
@@ -72,7 +77,7 @@
   }
   const print = () => info && start([{ path: info.path, title: info.title, pages: chosen, copies: o.copies }]);
   const printAll = () =>
-    start(ready.flatMap((d) => (d.info ? [{ path: d.info.path, title: d.info.title, pages: every(d.info.pages), copies: o.copies }] : [])));
+    start(ready.flatMap((d) => (d.info ? [{ path: d.info.path, title: d.info.title, pages: kept(d), copies: o.copies }] : [])));
 
   function inPortions() {
     if (!large) return;
@@ -103,9 +108,9 @@
   const darkness = (v: number) => (v === 0 ? '標準' : v > 0 ? `加深 ${v}` : `調淡 ${-v}`);
   const chips = $derived([
     { id: 'copies', name: '份數', value: `${o.copies} 份` },
-    ...(info && info.pages > 1 ? [{ id: 'pages', name: '頁面', value: some && picked.pages.length ? `第 ${formatPages(picked.pages)} 頁` : '全部頁面' }] : []),
+    ...(info && info.pages > 1 ? [{ id: 'pages', name: '頁面', value: some && picked.pages.length ? `第 ${formatPages(picked.pages)} 頁` : doc?.removed.length ? `${left.length} 頁` : '全部頁面' }] : []),
     { id: 'paper', name: '紙張', value: paperCopy[o.paper] },
-    { id: 'quality', name: '品質', value: qualityCopy[o.quality].title },
+    { id: 'quality', name: '品質', value: `${qualityCopy[o.quality].title}品質` },
     { id: 'fit', name: '縮放', value: fitCopy[o.fit].title },
     { id: 'tone', name: '濃淡', value: o.darkness ? darkness(o.darkness) : '濃淡標準' },
   ]);
@@ -119,7 +124,7 @@
     <Stepper label="份數" bind:value={app.options.copies} />
   {:else if id === 'pages' && info}
     <div>
-      <Segments label="頁面" options={[{ value: 0, title: `全部 ${info.pages} 頁` }, { value: 1, title: '自訂' }]} bind:value={() => (some ? 1 : 0), (v) => (some = v === 1)} />
+      <Segments label="頁面" options={[{ value: 0, title: `全部 ${left.length} 頁` }, { value: 1, title: '自訂' }]} bind:value={() => (some ? 1 : 0), (v) => (some = v === 1)} />
       {#if some}
         <input class={['input num range', { invalid }]} placeholder="例如 1-3, 5" aria-label="要列印的頁面" autocomplete="off" bind:value={range} />
         <p class={['small', { err: invalid, muted: !invalid }]}>
@@ -128,6 +133,7 @@
           {:else}也可以寫「奇數」「偶數」或「3-」。{/if}
         </p>
       {/if}
+      <button class="btn btn-line btn-wide wall" onclick={() => ((organizing = true), (open = ''))}><Icon name="grid" size={20} />看縮圖，拿掉不要的頁</button>
     </div>
   {:else if id === 'quality'}
     <Segments label="品質" options={Object.entries(qualityCopy).map(([value, c]) => ({ value: value as keyof typeof qualityCopy, ...c }))} bind:value={app.options.quality} />
@@ -146,12 +152,15 @@
 {/snippet}
 
 {#snippet go()}
+  {#if !app.batch && info && (!app.printer || app.status?.state === 'offline')}
+    <p class="offline small"><Icon name="warn" size={18} />印表機沒連線。仍可整理頁面、另存 PDF。</p>
+  {/if}
   {#if app.batch}
     <div class="portion" role="status">
       <strong>分批列印：已送出 {nth} / {app.batch.total} 批</strong>
       <span class="small">{busy ? '印完後拿走紙張，再印下一批。' : `拿走印好的紙張，紙匣補滿後繼續。下一批 ${next?.sheets} 張。`}</span>
     </div>
-    <button class="btn btn-go btn-big btn-wide" data-act="next-portion" disabled={sending || busy} onclick={nextPortion}>
+    <button class="btn btn-go btn-big btn-wide btn-start" data-act="next-portion" disabled={sending || busy} onclick={nextPortion}>
       <Icon name="print" />{busy ? '列印中' : `印第 ${nth + 1} 批`}
     </button>
     <button class="btn btn-line btn-wide" onclick={() => (app.batch = null)}>不印剩下的</button>
@@ -159,7 +168,7 @@
   {#if ready.length > 1}
     <button class="btn btn-line btn-wide" disabled={sending} onclick={printAll}>依序印出全部 {ready.length} 份文件</button>
   {/if}
-  <button class="btn btn-go btn-big btn-wide" data-act="start-print" disabled={!info || invalid || sending} onclick={print}>
+  <button class="btn btn-go btn-big btn-wide btn-start" data-act="start-print" disabled={!info || invalid || sending} onclick={print}>
     <Icon name="print" />
     {sending ? '送出中' : !info ? '列印' : `列印${busy ? '下一份　' : ' '}${chosen.length} 頁${o.copies > 1 ? ` × ${o.copies} 份` : ''}`}
   </button>
@@ -206,23 +215,15 @@
           <button class="btn btn-go" onclick={() => (app.close(doc), app.pick())}>換一個檔案</button>
         </div>
       {:else if info}
-        <div class="desk">
-          <div class="paper" style:aspect-ratio="{paper.w} / {paper.h}" style:--ratio={paper.w / paper.h} style:padding={margin} style:filter={tone}>
-            <Picture
-              key="{info.path}#{page}"
-              load={() => app.api.documentPreview(info.path, page, 1400)}
-              alt="第 {page} 頁預覽"
-              onshape={(width, height) => (shape = { width, height })}
-            />
-          </div>
-        </div>
-        {#if info.pages > 1}
-          <div class="pager">
-            <button class="icon-btn" aria-label="上一頁" disabled={page <= 1} onclick={() => page--}><Icon name="left" /></button>
-            <span class="num">{page} / {info.pages}</span>
-            <button class="icon-btn" aria-label="下一頁" disabled={page >= info.pages} onclick={() => page++}><Icon name="right" /></button>
-          </div>
-        {/if}
+        <Pages path={info.path} pages={left} {paper} margins={o.fit === 'fit'} {tone} bind:at onorganize={() => (organizing = true)}>
+          {#snippet more()}
+            {#if info.kind !== 'image'}
+              <button class="btn btn-line save" data-act="save-pdf" disabled={app.exporting} onclick={() => doc && app.exportDoc(doc)}>
+                <Icon name="save" size={18} />{app.exporting ? '存檔中' : doc.unlocked ? '存成無密碼' : '另存 PDF'}
+              </button>
+            {/if}
+          {/snippet}
+        </Pages>
         {#if info.fidelity === 'approximate'}
           <p class="note small">
             {docKindCopy[info.kind]} 版面由內建轉檔產生，換行與字型可能略有不同。{app.android ? '想完全一致，請在原本的 App 按「列印」，再選這台印表機。' : '電腦裝有 Office 時會自動改用 Office。'}
@@ -233,6 +234,17 @@
 
     <Dock {chips} {setting} start={go} bind:open />
   </div>
+{/if}
+
+{#if organizing && doc?.info}
+  <Organize
+    {doc}
+    onclose={() => (organizing = false)}
+    onopen={(p) => {
+      at = Math.max(0, left.indexOf(p));
+      organizing = false;
+    }}
+  />
 {/if}
 
 {#if doc?.asking}
@@ -371,12 +383,6 @@
     border-radius: 2px;
     box-shadow: var(--shadow-page);
   }
-  .pager {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-    font-weight: 600;
-  }
   .note {
     max-width: 44em;
     color: var(--ink-2);
@@ -487,6 +493,23 @@
     margin-bottom: 6px;
     font-weight: 600;
     font-size: var(--t-sm);
+  }
+  .save {
+    min-height: 40px;
+    padding: 0 var(--s3);
+    border-radius: 20px;
+    font-size: var(--t-sm);
+  }
+  .offline {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    color: var(--amber-text);
+    font-weight: 600;
+  }
+  .wall {
+    margin-top: var(--s3);
   }
   .range {
     margin: var(--s2) 0 6px;

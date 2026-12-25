@@ -51,7 +51,7 @@
       { id: 'copies', name: '份數', value: `${copies} 份` },
       { id: 'zoom', name: '縮放', value: zoomPercent === 100 ? '原尺寸' : `${zoomPercent}%` },
       { id: 'tone', name: '濃淡', value: darkness ? tone(darkness) : '濃淡標準' },
-      { id: 'quality', name: '品質', value: qualityCopy[quality].title },
+      { id: 'quality', name: '品質', value: `${qualityCopy[quality].title}品質` },
     ]}
   >
     {#snippet setting(id)}
@@ -61,7 +61,7 @@
       {:else}<Segments label="品質" options={Object.entries(qualityCopy).map(([value, c]) => ({ value: value as PrintQuality, ...c }))} bind:value={quality} />{/if}
     {/snippet}
     {#snippet start()}
-      <button class="btn btn-go btn-big btn-wide" data-act="start-copy" disabled={sending} onclick={begin}>
+      <button class="btn btn-go btn-big btn-wide btn-start" data-act="start-copy" disabled={sending} onclick={begin}>
         <Icon name="copy" />{running ? '再影印一次' : '開始影印'}{copies > 1 ? ` ${copies} 份` : ''}
       </button>
     {/snippet}
@@ -81,11 +81,12 @@
     justify-items: center;
     gap: var(--s5);
     min-height: 0;
+    container-type: size;
     padding: var(--s5) var(--gutter);
     text-align: center;
   }
   .art {
-    width: min(100%, 380px, 52vh);
+    width: min(86cqw, 380px, 56cqh);
   }
   .say {
     max-width: 30em;
@@ -109,7 +110,7 @@
       gap: var(--s4);
     }
     .art {
-      width: min(74%, 38vh);
+      width: min(74cqw, 50cqh);
     }
     .say {
       min-height: 84px;

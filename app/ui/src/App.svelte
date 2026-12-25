@@ -102,24 +102,27 @@
     height: 100%;
     display: grid;
     grid-template: minmax(0, 1fr) auto / var(--rail) minmax(0, 1fr);
-    background: var(--body);
+    background: var(--ground);
   }
   nav {
     grid-row: 1 / 3;
     display: flex;
     flex-direction: column;
     gap: var(--s1);
-    padding: var(--s3) var(--s2);
-    background: var(--panel);
-    color: var(--panel-ink-2);
+    margin: var(--s3) 0 var(--s3) var(--s3);
+    padding: var(--s2);
+    border-radius: 24px;
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
+    color: var(--ink-2);
   }
   nav button {
     display: grid;
     justify-items: center;
     align-content: center;
     gap: 5px;
-    min-height: 62px;
-    border-radius: 12px;
+    min-height: 64px;
+    border-radius: 18px;
     font-size: var(--t-sm);
     line-height: 1.2;
   }
@@ -127,19 +130,21 @@
     transform: scale(0.96);
   }
   nav button.on {
-    background: var(--panel-raised);
-    color: var(--panel-ink);
-    font-weight: 600;
+    background: var(--go-soft);
+    color: var(--go-text);
+    font-weight: 700;
   }
-  nav button.on :global(svg) {
-    color: var(--lamp);
+  nav button.on :global(path) {
+    fill: currentColor;
+    fill-opacity: 0.16;
+    stroke-width: 2.1;
   }
   nav button:last-child {
     margin-top: auto;
   }
   @media (hover: hover) {
     nav button:hover {
-      color: var(--panel-ink);
+      color: var(--ink);
     }
   }
   nav button.on :global(svg) {
@@ -203,17 +208,20 @@
       flex-direction: row;
       gap: 0;
       position: relative;
-      padding: 6px 6px calc(6px + var(--safe-b));
+      margin: 10px 12px calc(10px + var(--safe-b));
+      padding: 5px;
+      border-radius: 27px;
+      box-shadow: var(--shadow-float);
     }
     .pill {
       display: block;
       position: absolute;
-      left: 6px;
-      top: 6px;
-      width: calc((100% - 12px) / var(--n));
-      height: 54px;
-      border-radius: 18px;
-      background: var(--panel-raised);
+      left: 5px;
+      top: 5px;
+      width: calc((100% - 10px) / var(--n));
+      height: 56px;
+      border-radius: 22px;
+      background: var(--go-soft);
       transition: transform 300ms var(--ease);
     }
     nav button.on {
@@ -222,10 +230,10 @@
     nav button {
       position: relative;
       flex: 1 1 0;
-      min-height: 54px;
+      min-height: 56px;
       min-width: 0;
       gap: 3px;
-      font-size: 12px;
+      font-size: var(--t-xs);
     }
     nav button:last-child {
       margin-top: 0;

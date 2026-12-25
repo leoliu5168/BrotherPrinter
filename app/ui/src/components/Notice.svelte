@@ -29,7 +29,7 @@
     gap: var(--s3);
     padding: var(--s1) var(--s1) var(--s1) var(--s4);
     min-height: 56px;
-    border-radius: 12px;
+    border-radius: 20px;
     background: var(--paper);
     box-shadow: var(--shadow-float);
     color: var(--go-text);
