@@ -41,7 +41,8 @@
   onMount(() => {
     watchVisibility();
     app.start().then(
-      () => requestAnimationFrame(() => void app.api.ready().catch(() => {})),
+      // Not after a frame: some browsers draw none until the window is shown, which this asks for.
+      () => void app.api.ready().catch(() => {}),
       (e) => (failed = String(e?.message ?? e)),
     );
     // Android's back button and gesture: from anywhere to the home screen first.

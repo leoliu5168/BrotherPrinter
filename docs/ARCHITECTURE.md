@@ -46,15 +46,20 @@
 | `cancel_job` | `{id}` | – |
 | `page_image` | `{pageId, maxPx}` | `ArrayBuffer` JPEG |
 | `rotate_page` / `delete_page` | `{pageId}` | `ScannedPage` / – |
-| `export_scan` | `{pageIds, format, dest}` | `string` 實際路徑 |
+| `save_scan` | `{pageIds, format, name}` | `string \| null` 可讀的存放位置；電腦會先問位置，手機存到 下載/SwiftPrint |
+| `share_scan` | `{pageIds, format, name}` | –（手機開分享選單，電腦開啟檔案所在資料夾） |
 | `print_scanned` | `{pageIds, options}` | job id |
 | `start_diagnostics` | – | –（走事件） |
 | `apply_fix` | `{fix}` | – |
 | `start_setup` | `{request: SetupRequest}` | job id |
-| `export_report` | `{dest}` | `string` 實際路徑 |
+| `export_report` | – | `string \| null` 可讀的存放位置 |
+| `pick_files` / `pick_driver` | – | `string[]` / `string \| null` |
+| `request_wifi_name` | – | –（取得顯示 Wi-Fi 名稱的權限，結果走 `network`） |
+| `open_driver_page` / `ui_ready` | – | – |
 
 事件：`discovery` → `DiscoveryEvent`；`status` → `PrinterStatus`；`network` → `NetworkInfo`；
-`job` → `JobUpdate`；`check` → `CheckResult`；`checks-done` → `null`；`setup-step` → `SetupStep`。
+`job` → `JobUpdate`；`check` → `CheckResult`；`checks-done` → `null`；`setup-step` → `SetupStep`；
+`open-file` → `{paths}`；`drag-hover` → `boolean`。
 
 ## 協定筆記
 
