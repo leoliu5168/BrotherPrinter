@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Another app" for the tests: it hands over documents and prints them, as Files or Word would. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="tw.swiftprint.tester"
+    android:versionCode="1"
+    android:versionName="1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <application android:label="Tester" android:theme="@android:style/Theme.DeviceDefault.Light">
+        <activity
+            android:name=".Main"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <provider
+            android:name=".Docs"
+            android:authorities="tw.swiftprint.tester.docs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

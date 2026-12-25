@@ -7,6 +7,8 @@
 #   ANDROID_HOME          where they are, or should go          (default ~/Android/Sdk)
 #   SWIFTPRINT_KEYSTORE   signing key, created when missing     (default ~/.android/swiftprint.keystore)
 #   SWIFTPRINT_KEYPASS    its password                          (default android)
+#   SWIFTPRINT_TARGET     processor of the phone                (default aarch64; the emulator has x86_64)
+#   SWIFTPRINT_FEATURES   additional cargo features             (default none)
 # Keep the key: Android only installs an update over the app when both were signed with the same one.
 set -euo pipefail
 
@@ -26,6 +28,7 @@ export ANDROID_NDK_HOME=$NDK_HOME ANDROID_NDK_ROOT=$NDK_HOME
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target-app}
 keystore=${SWIFTPRINT_KEYSTORE:-$HOME/.android/swiftprint.keystore}
 export SWIFTPRINT_KEYPASS=${SWIFTPRINT_KEYPASS:-android}
+target=${SWIFTPRINT_TARGET:-aarch64}
 
 step() { printf '\n== %s\n' "$*"; }
 need() { command -v "$1" >/dev/null || { echo "missing: $1 ($2)" >&2; exit 1; }; }
@@ -65,7 +68,7 @@ if ((${#missing[@]})); then
   done
 fi
 if command -v rustup >/dev/null; then
-  grep -qx aarch64-linux-android < <(rustup target list --installed) || rustup target add aarch64-linux-android
+  grep -qx "$target-linux-android" < <(rustup target list --installed) || rustup target add "$target-linux-android"
 fi
 
 step "Android project"
@@ -77,7 +80,7 @@ node "$root/scripts/patch-android.mjs"
 step "Building"
 outputs=$root/app/src-tauri/gen/android/app/build/outputs/apk
 rm -rf "$outputs"
-npx tauri android build --ci --apk --target aarch64
+npx tauri android build --ci --apk --target "$target" ${SWIFTPRINT_FEATURES:+--features "$SWIFTPRINT_FEATURES"}
 unsigned=$(find "$outputs" -name '*release*.apk' -print -quit)
 [[ -n $unsigned ]] || { echo "the build produced no APK" >&2; exit 1; }
 
