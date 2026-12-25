@@ -110,7 +110,8 @@ function Start-Simulator {
   $process = Start-Process -FilePath $Simulator -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
   $running.Add($process)
   foreach ($try in 1..100) {
-    if (Select-String -Quiet -Path $log -Pattern '^snmp' -ErrorAction Ignore) { return }
+    # 18080: its web page.
+    if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 18080) { return }
     if ($process.HasExited) { break }
     Start-Sleep -Milliseconds 100
   }
