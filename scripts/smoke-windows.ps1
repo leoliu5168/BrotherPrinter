@@ -105,14 +105,19 @@ function New-SamplePdf([string]$Path) {
   [IO.File]::WriteAllText($Path, $text, [Text.Encoding]::ASCII)
 }
 
+# Port 18080 is its web page.
+function Test-Simulator {
+  [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 18080
+}
+
 function Start-Simulator {
+  if (Test-Simulator) { throw 'port 18080 is taken; is another simulated printer running?' }
   $log = Join-Path $Out 'printer-sim.log'
   $process = Start-Process -FilePath $Simulator -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
   $running.Add($process)
   foreach ($try in 1..100) {
-    # 18080: its web page.
-    if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 18080) { return }
     if ($process.HasExited) { break }
+    if (Test-Simulator) { return }
     Start-Sleep -Milliseconds 100
   }
   throw "the simulated printer did not start: $(Get-Content -Raw "$log.err" -ErrorAction Ignore)"
