@@ -17,6 +17,15 @@ pub fn looks_like_text(head: &[u8]) -> bool {
     !head.iter().any(|b| *b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C))
 }
 
+/// Web sites offer HTML tables as ".xls", and old programs write RTF as ".doc". Office opens
+/// those; here they would come out as pages of source code.
+pub fn looks_like_markup(head: &[u8]) -> bool {
+    let head = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head).trim_ascii_start();
+    let starts: [&[u8]; 9] =
+        [b"{\\rtf", b"<?xml", b"<!doctype", b"<html", b"<head", b"<meta", b"<table", b"<style", b"mime-version:"];
+    starts.iter().any(|s| head.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)))
+}
+
 /// Notepad on older Taiwanese Windows wrote Big5; everything recent is UTF-8 or UTF-16.
 pub fn decode(data: &[u8]) -> String {
     let encoding = if data.starts_with(&[0xFF, 0xFE]) {

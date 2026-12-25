@@ -1,5 +1,6 @@
 //! Built-in Office/text -> PDF conversion, for machines without Microsoft Office (Android, bare PCs).
 mod fonts;
+mod sheets;
 mod text;
 mod worker;
 
@@ -49,6 +50,9 @@ pub fn detect(path: &Path) -> Result<DocumentKind> {
     let is_text = path.extension().is_some_and(|e| ["txt", "log", "csv", "md"].iter().any(|t| e.eq_ignore_ascii_case(t)));
     if !is_text && images.iter().any(|m| head.starts_with(m)) {
         return Ok(DocumentKind::Image);
+    }
+    if !is_text && text::looks_like_markup(&head) {
+        return Err(unsupported("a web page, XML or RTF under another name"));
     }
     if text::looks_like_text(&head) {
         return Ok(DocumentKind::Text);
@@ -102,10 +106,27 @@ fn ole_head(path: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// The kind of a doc, ppt or xls file. We cannot read those; an installed Microsoft Office can.
+/// The kind of a file that we cannot read but an installed Microsoft Office can: doc, ppt and xls,
+/// and web pages, XML or RTF that call themselves so.
 pub fn detect_old(path: &Path) -> Option<DocumentKind> {
-    let data = ole_head(path).ok().filter(|d| d.starts_with(&OLE))?;
-    OLD_STREAMS.iter().find(|(name, _)| has_stream(&data, name)).map(|(_, kind)| *kind)
+    let mut head = Vec::new();
+    File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    if head.starts_with(&OLE) {
+        let data = ole_head(path).ok()?;
+        return OLD_STREAMS.iter().find(|(name, _)| has_stream(&data, name)).map(|(_, kind)| *kind);
+    }
+    if !text::looks_like_markup(&head) {
+        return None;
+    }
+    let says = |text: &str| head.windows(text.len()).any(|w| w == text.as_bytes());
+    let extension = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    match extension.as_str() {
+        _ if says("{\\rtf") || says("progid=\"Word.Document\"") => Some(DocumentKind::Word),
+        _ if says("progid=\"Excel.Sheet\"") => Some(DocumentKind::Excel),
+        "doc" | "docx" | "dot" => Some(DocumentKind::Word),
+        "xls" | "xlsx" | "xlt" => Some(DocumentKind::Excel),
+        _ => None,
+    }
 }
 
 /// OLE container: a pre-2007 file, or a new one inside an encryption wrapper.

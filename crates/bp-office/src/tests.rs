@@ -64,6 +64,39 @@ fn kinds_come_from_the_content() {
 }
 
 #[test]
+fn web_pages_and_rich_text_are_not_printed_as_source_code() {
+    // Many web sites offer "Excel" downloads that are HTML, and old programs write RTF as .doc.
+    let code = |name: &str, data: &[u8]| kind_of(name, data).map_err(|e| e.code);
+    assert_eq!(code("a.doc", b"{\\rtf1\\ansi hello}"), Err(ErrorCode::UnsupportedFile));
+    assert_eq!(
+        code("b.xls", b"\xEF\xBB\xBF\r\n<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><table>"),
+        Err(ErrorCode::UnsupportedFile)
+    );
+    assert_eq!(
+        code("c.xls", b"<?xml version=\"1.0\"?><?mso-application progid=\"Excel.Sheet\"?><Workbook>"),
+        Err(ErrorCode::UnsupportedFile)
+    );
+    assert_eq!(code("d.doc", b"MIME-Version: 1.0\r\nContent-Type: multipart/related;"), Err(ErrorCode::UnsupportedFile));
+    // An installed Office opens them like the real thing.
+    let old = |name: &str, data: &[u8]| {
+        let path = temp(name, data);
+        let kind = detect_old(&path);
+        std::fs::remove_file(path).unwrap();
+        kind
+    };
+    assert_eq!(old("a.doc", b"{\\rtf1\\ansi hello}"), Some(DocumentKind::Word));
+    assert_eq!(old("a.rtf", b"{\\rtf1\\ansi hello}"), Some(DocumentKind::Word));
+    assert_eq!(old("b.XLS", b"\xEF\xBB\xBF\r\n<html><table>"), Some(DocumentKind::Excel));
+    assert_eq!(old("b.doc", b"<html><table>"), Some(DocumentKind::Word));
+    let sheet = b"<?xml version=\"1.0\"?><?mso-application progid=\"Excel.Sheet\"?><Workbook>";
+    assert_eq!(old("c.xml", sheet), Some(DocumentKind::Excel));
+    assert_eq!(old("page.html", b"<html><p>"), None);
+    assert_eq!(old("plain.doc", b"just text"), None);
+    // Somebody who opens source code on purpose gets it.
+    assert_eq!(code("e.txt", b"<html>"), Ok(DocumentKind::Text));
+}
+
+#[test]
 fn text_encodings() {
     assert_eq!(text::decode("許功蓋".as_bytes()), "許功蓋");
     assert_eq!(text::decode(&[0xB3, 0x5C, 0xA5, 0x5C, 0xBB, 0x5C]), "許功蓋");
@@ -91,6 +124,21 @@ fn font_names_become_installed_ones() {
     assert_eq!(xml, r#"<w:rFonts w:eastAsia="K" w:ascii="Arial"/><w:t>標楷體</w:t><w:rFonts w:eastAsia="N"/>"#);
     assert_eq!(read("word/theme/theme1.xml"), br#"<a:ea typeface="M"/>"#);
     assert_eq!(read("word/media/image1.png"), [0xFF, 0xFE, 0x00]);
+}
+
+#[test]
+fn hidden_rows_and_columns_are_not_printed() {
+    let xml = r#"<cols><col min="1" max="1" width="9"/><col hidden="1" width="13" customWidth="1" min="2" max="2"/></cols><sheetData><row r="1"><c r="A1"/></row><row r="2" ht="15" hidden="1" spans="1:2"><c r="A2"><v>7</v></c></row><row r="3" hidden="true"/><row r="4" hidden="0"><c r="A4"/></row></sheetData>"#;
+    let want = r#"<cols><col min="1" max="1" width="9"/><col hidden="1" min="2" max="2" width="0" customWidth="1"/></cols><sheetData><row r="1"><c r="A1"/></row><row r="2" hidden="1" spans="1:2" ht="0.01" customHeight="1"/><row r="3" hidden="true" ht="0.01" customHeight="1"/><row r="4" hidden="0"><c r="A4"/></row></sheetData>"#;
+    assert_eq!(sheets::without_hidden(xml), want);
+    let f = fonts::Families { sans: "S", serif: "M", kai: "K", ming: "N" };
+    let book = zip_of(&[("xl/worksheets/sheet1.xml", xml.as_bytes()), ("xl/other.xml", xml.as_bytes())]);
+    let mut zip = zip::ZipArchive::new(Cursor::new(fonts::localize(book, &f).unwrap())).unwrap();
+    for (part, text) in [("xl/worksheets/sheet1.xml", want), ("xl/other.xml", xml)] {
+        let mut got = String::new();
+        zip.by_name(part).unwrap().read_to_string(&mut got).unwrap();
+        assert_eq!(got, text);
+    }
 }
 
 #[tokio::test]

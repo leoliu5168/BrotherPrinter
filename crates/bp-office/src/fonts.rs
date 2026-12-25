@@ -75,6 +75,9 @@ pub fn localize(data: Vec<u8>, families: &Families) -> Result<Vec<u8>> {
             out.raw_copy_file(zip.by_index_raw(i).map_err(corrupt)?).map_err(corrupt)?;
             continue;
         }
+        if name.starts_with("xl/worksheets/") && xml.contains(" hidden=") {
+            xml = crate::sheets::without_hidden(&xml);
+        }
         for (from, to) in &rules {
             if xml.contains(from.as_str()) {
                 xml = xml.replace(from.as_str(), to);
