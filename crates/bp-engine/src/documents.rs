@@ -44,7 +44,13 @@ impl Documents {
     async fn load(&self, path: &Path, cancel: &CancellationToken) -> Result<DocumentInfo> {
         let meta = tokio::fs::metadata(path).await.map_err(|e| file_error(path, &e))?;
         let source = path.to_path_buf();
-        let kind = blocking(move || bp_office::detect(&source)).await?;
+        let detected = blocking(move || Ok((bp_office::detect(&source), bp_office::detect_old(&source)))).await?;
+        let (kind, only_office) = match detected {
+            (Ok(kind), _) => (kind, false),
+            // doc, ppt, xls: a job for the real Office, where there is one.
+            (Err(e), Some(old)) if e.code == ErrorCode::UnsupportedFile && bp_windows::office_available(old) => (old, true),
+            (Err(e), _) => return Err(e),
+        };
         if matches!(kind, DocumentKind::Pdf | DocumentKind::Image) {
             return bp_print::document_info(path).await;
         }
@@ -54,7 +60,7 @@ impl Documents {
         let (pdf, fidelity) = match cached {
             Some(hit) => hit,
             None => {
-                let fresh = self.convert(path, kind, cancel).await?;
+                let fresh = self.convert(path, kind, only_office, cancel).await?;
                 lock(&self.converted).insert(key, fresh.clone());
                 fresh
             }
@@ -69,7 +75,13 @@ impl Documents {
         })
     }
 
-    async fn convert(&self, path: &Path, kind: DocumentKind, cancel: &CancellationToken) -> Result<(PathBuf, Fidelity)> {
+    async fn convert(
+        &self,
+        path: &Path,
+        kind: DocumentKind,
+        only_office: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(PathBuf, Fidelity)> {
         tokio::fs::create_dir_all(&self.dir).await.map_err(|e| file_error(&self.dir, &e))?;
         let pdf = self.dir.join(format!("{}.pdf", self.next.fetch_add(1, Ordering::Relaxed)));
 
@@ -78,6 +90,7 @@ impl Documents {
                 Ok(()) => return Ok((pdf, Fidelity::Exact)),
                 // These would end the same way with any converter.
                 Err(e) if matches!(e.code, ErrorCode::Cancelled | ErrorCode::PasswordProtected) => return Err(e),
+                Err(e) if only_office => return Err(e),
                 Err(e) => tracing::warn!("Office could not export the file, using the built-in converter: {e}"),
             }
         }

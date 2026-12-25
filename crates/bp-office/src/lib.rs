@@ -9,13 +9,14 @@ use bp_types::*;
 use office2pdf::config::{ConvertOptions, Format, XlsxUiScript};
 use office2pdf::error::ConvertError;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Unpacked size at which a document is refused: far above real files, far below harm.
 const MAX_UNPACKED: u64 = 1 << 30;
+const OLE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const TIME_LIMIT: Duration = Duration::from_secs(180);
 
 fn unsupported(detail: impl Into<String>) -> AppError {
@@ -41,8 +42,8 @@ pub fn detect(path: &Path) -> Result<DocumentKind> {
     if head.starts_with(b"PK\x03\x04") {
         return open_xml(file).map(|(kind, _)| kind);
     }
-    if head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-        return Err(old_office(file, path)?);
+    if head.starts_with(&OLE) {
+        return Err(old_office(path)?);
     }
     let images: [&[u8]; 5] = [b"\xFF\xD8\xFF", b"\x89PNG", b"BM", b"RIFF", b"GIF8"];
     let is_text = path.extension().is_some_and(|e| ["txt", "log", "csv", "md"].iter().any(|t| e.eq_ignore_ascii_case(t)));
@@ -80,13 +81,36 @@ fn open_xml(file: File) -> Result<(DocumentKind, u64)> {
     Ok((kind, unpacked))
 }
 
-/// OLE container: a pre-2007 file, or a new one inside an encryption wrapper.
-fn old_office(mut file: File, path: &Path) -> Result<AppError> {
-    file.seek(SeekFrom::Start(0)).map_err(|e| access(path, e))?;
+/// Streams that only occur in one kind of pre-2007 document, as named in the OLE directory.
+const OLD_STREAMS: [(&str, DocumentKind); 4] = [
+    ("WordDocument", DocumentKind::Word),
+    ("PowerPoint Document", DocumentKind::PowerPoint),
+    ("Workbook", DocumentKind::Excel),
+    ("Book", DocumentKind::Excel),
+];
+
+/// Directory entries are 128 bytes and start with their name in UTF-16.
+fn has_stream(data: &[u8], name: &str) -> bool {
+    let name: Vec<u8> = name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    data.chunks_exact(128).any(|entry| entry.starts_with(&name))
+}
+
+fn ole_head(path: &Path) -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    Read::take(&mut file, 16 << 20).read_to_end(&mut data).map_err(|e| access(path, e))?;
-    let name: Vec<u8> = "EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    Ok(if data.chunks_exact(128).any(|entry| entry.starts_with(&name)) {
+    let file = File::open(path).map_err(|e| access(path, e))?;
+    file.take(64 << 20).read_to_end(&mut data).map_err(|e| access(path, e))?;
+    Ok(data)
+}
+
+/// The kind of a doc, ppt or xls file. We cannot read those; an installed Microsoft Office can.
+pub fn detect_old(path: &Path) -> Option<DocumentKind> {
+    let data = ole_head(path).ok().filter(|d| d.starts_with(&OLE))?;
+    OLD_STREAMS.iter().find(|(name, _)| has_stream(&data, name)).map(|(_, kind)| *kind)
+}
+
+/// OLE container: a pre-2007 file, or a new one inside an encryption wrapper.
+fn old_office(path: &Path) -> Result<AppError> {
+    Ok(if has_stream(&ole_head(path)?, "EncryptedPackage") {
         AppError::new(ErrorCode::PasswordProtected, "encrypted Office document")
     } else {
         unsupported("pre-2007 Office format (doc, xls, ppt)")

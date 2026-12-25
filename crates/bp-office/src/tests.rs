@@ -42,9 +42,25 @@ fn kinds_come_from_the_content() {
     let mut ole = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
     ole.resize(1024, 0);
     assert_eq!(code("l.doc", &ole), ErrorCode::UnsupportedFile);
-    ole.extend("EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes));
-    ole.resize(2048, 0);
-    assert_eq!(code("m.docx", &ole), ErrorCode::PasswordProtected);
+    let with = |name: &str| {
+        let mut file = ole.clone();
+        file.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+        file.resize(2048, 0);
+        file
+    };
+    assert_eq!(code("m.docx", &with("EncryptedPackage")), ErrorCode::PasswordProtected);
+    for (stream, kind) in [
+        ("WordDocument", Some(DocumentKind::Word)),
+        ("PowerPoint Document", Some(DocumentKind::PowerPoint)),
+        ("Workbook", Some(DocumentKind::Excel)),
+        ("EncryptedPackage", None),
+        ("Bookmarks", None),
+    ] {
+        let path = temp("old", &with(stream));
+        assert!(detect(&path).is_err());
+        assert_eq!(detect_old(&path), kind, "{stream}");
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]
