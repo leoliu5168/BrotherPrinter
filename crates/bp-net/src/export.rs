@@ -107,7 +107,7 @@ fn pdf<W: Write>(pages: &[ScannedPage], out: &mut Counter<W>) -> std::io::Result
     out.write_all(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")?;
     let mut object = |out: &mut Counter<W>, n: usize| {
         offsets.push((n, out.at));
-        write!(out, "{n} 0 obj\n")
+        writeln!(out, "{n} 0 obj")
     };
     object(out, 1)?;
     out.write_all(b"<</Type/Catalog/Pages 2 0 R>>\nendobj\n")?;
@@ -137,9 +137,9 @@ fn pdf<W: Write>(pages: &[ScannedPage], out: &mut Counter<W>) -> std::io::Result
         object(out, n + 1)?;
         write!(out, "<</Length {}>>stream\n{content}\nendstream\nendobj\n", content.len())?;
         object(out, n + 2)?;
-        write!(
+        writeln!(
             out,
-            "<</Type/XObject/Subtype/Image/Width {}/Height {}/BitsPerComponent 8/ColorSpace/{}/Filter/DCTDecode/Length {}>>stream\n",
+            "<</Type/XObject/Subtype/Image/Width {}/Height {}/BitsPerComponent 8/ColorSpace/{}/Filter/DCTDecode/Length {}>>stream",
             jpeg.width,
             jpeg.height,
             if jpeg.components == 1 { "DeviceGray" } else { "DeviceRGB" },
@@ -155,7 +155,7 @@ fn pdf<W: Write>(pages: &[ScannedPage], out: &mut Counter<W>) -> std::io::Result
     write!(out, "xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1)?;
     offsets.sort_unstable();
     for (_, at) in &offsets {
-        write!(out, "{at:010} 00000 n \n")?;
+        writeln!(out, "{at:010} 00000 n ")?;
     }
     write!(out, "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1)
 }

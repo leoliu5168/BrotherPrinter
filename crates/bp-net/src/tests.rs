@@ -115,6 +115,25 @@ async fn waking_up() {
 }
 
 #[tokio::test]
+async fn a_print_port_that_opens_a_little_later_is_not_a_failure() {
+    // SNMP answers at once; the print port refuses until the machine is fully up.
+    let sim = Sim::start(Options::default()).await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = ports(&sim);
+    let at = l.local_addr().unwrap();
+    p.raw = at.port();
+    drop(l);
+    let late = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let l = tokio::net::TcpListener::bind(at).await.unwrap();
+        l.accept().await.map(|_| ())
+    });
+    let (ctx, _p) = JobCtx::new();
+    wake(sim.ip, p, &ctx).await.unwrap();
+    late.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn discovery_reports_early_and_once() {
     let sim = Sim::start(Options { snmp_drop_every: 3, ..Options::default() }).await;
     let p = ports(&sim);
@@ -160,6 +179,26 @@ async fn discovery_reports_early_and_once() {
         assert!(!matches!(e, DiscoveryEvent::Done { .. }));
     }
     assert!(started.elapsed() < Duration::from_millis(300));
+}
+
+/// On Windows every "port unreachable" from any computer on the network is an error on our socket.
+/// Linux does the same with IP_RECVERR, see review/recverr.c.
+#[tokio::test]
+async fn many_refusals_do_not_delay_discovery() {
+    let ip = Ipv4Addr::new(127, 0, 0, 200);
+    let sim = Sim::start(Options { ip: ip.into(), ..Options::default() }).await;
+    let sweep = (2..=200).map(|n| Ipv4Addr::new(127, 0, 0, n)).collect();
+    let plan = crate::discover::Plan { broadcast: vec![], sweep, mdns: false };
+    let started = Instant::now();
+    let mut events = crate::discover::run(ports(&sim), plan, CancellationToken::new());
+    while let Some(e) = events.recv().await {
+        if let DiscoveryEvent::Found { .. } = e {
+            println!("found after {:?}", started.elapsed());
+            assert!(started.elapsed() < Duration::from_millis(700), "{:?}", started.elapsed());
+            return;
+        }
+    }
+    panic!("not found");
 }
 
 #[tokio::test]
@@ -265,6 +304,62 @@ async fn scan_problems() {
     drop(fresh);
     let e = scan(Ipv4Addr::LOCALHOST.into(), gone, &request(100, ScanColor::Color), &dir.0, &ctx).await.unwrap_err();
     assert_eq!(e.code, Unreachable);
+}
+
+/// A scanner that says exactly this: a reply to `ESC I`, a reply to `ESC X`, then hangs up.
+async fn scripted(info: Vec<u8>, data: Vec<u8>) -> (Ports, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let scan = l.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            s.write_all(b"+OK 200\r\n").await.unwrap();
+            for reply in [&info, &data] {
+                while matches!(s.read_u8().await, Ok(b) if b != 0x80) {}
+                s.write_all(reply).await.unwrap();
+            }
+        }
+    });
+    (Ports { snmp: 1, raw: 1, scan, http: 1 }, task)
+}
+
+fn info_reply() -> Vec<u8> {
+    let text = "100,100,2,213,838,295,1161,";
+    [&(text.len() as u16).to_le_bytes()[..], text.as_bytes()].concat()
+}
+
+async fn scan_scripted(name: &str, info: Vec<u8>, data: Vec<u8>) -> Result<Vec<ScannedPage>> {
+    let dir = Dir::new(name);
+    let (p, task) = scripted(info, data).await;
+    let (ctx, _p) = JobCtx::new();
+    let result = scan(Ipv4Addr::LOCALHOST.into(), p, &request(100, ScanColor::Color), &dir.0, &ctx).await;
+    task.abort();
+    result
+}
+
+#[tokio::test]
+async fn whatever_the_scanner_said_is_in_the_error() {
+    // Framing we misread: the parser waits for data that never comes.
+    let e = scan_scripted("odd1", info_reply(), vec![0x64, 0x12, 0x34, 0xAB, 0xCD, 0xEF]).await.unwrap_err();
+    assert!(e.detail.contains("64 12 34 ab cd ef"), "{e}");
+    // An answer to ESC I in another format, and one that is only a status byte.
+    let e = scan_scripted("odd2", b"R=100,100 W=816".to_vec(), vec![]).await.unwrap_err();
+    assert!(e.detail.contains("52 3d 31 30 30 2c 31 30 30 20 57 3d 38 31 36"), "{e}");
+    let e = scan_scripted("odd3", vec![0xC3], vec![]).await.unwrap_err();
+    assert!(e.detail.contains("c3"), "{e}");
+}
+
+#[tokio::test]
+async fn a_complete_page_counts_even_without_the_final_byte() {
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 80).encode(&vec![200; 64 * 64 * 3], 64, 64, jpeg_encoder::ColorType::Rgb).unwrap();
+    let mut data = vec![0x64, 7, 0, 1, 0, 0x84, 0, 0, 0, 0];
+    data.extend((jpeg.len() as u16).to_le_bytes());
+    data.extend(&jpeg);
+    data.extend([0x82, 7, 0, 1, 0, 0x84, 0, 0, 0, 0]);
+    let pages = scan_scripted("no80", info_reply(), data).await.unwrap();
+    assert_eq!((pages[0].width, pages[0].height), (64, 64));
 }
 
 #[tokio::test]
@@ -416,7 +511,7 @@ async fn exports_honour_rotation() {
     for (o, corner, black, white) in cases {
         let p = page(&dir, o);
         let png_path = dir.0.join("out.png");
-        export_pages(&[p.clone()], ExportFormat::Png, &png_path).await.unwrap();
+        export_pages(std::slice::from_ref(&p), ExportFormat::Png, &png_path).await.unwrap();
         let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&png_path).unwrap())).read_info().unwrap();
         let mut px = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut px).unwrap();

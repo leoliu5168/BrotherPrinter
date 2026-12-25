@@ -9,6 +9,7 @@ use bp_types::*;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
+use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -116,7 +117,7 @@ async fn search(ports: Ports, plan: Plan, tx: &mpsc::Sender<DiscoveryEvent>) -> 
                 }
                 None
             }
-            Ok((n, from)) = socket.recv_from(&mut buf) => match snmp::parse(&buf[..n]) {
+            (n, from) = datagram(&socket, &mut buf) => match snmp::parse(&buf[..n]) {
                 Some(reply) if reply.values.len() == IDENTIFY.len() => {
                     let values: Vec<Value> = reply.values.into_iter().map(|(_, v)| v).collect();
                     let known = identify(from.ip(), &values, DiscoverySource::SnmpBroadcast);
@@ -128,7 +129,7 @@ async fn search(ports: Ports, plan: Plan, tx: &mpsc::Sender<DiscoveryEvent>) -> 
                 Some(reply) if reply.v1 && reply.values.iter().any(|(_, v)| is_brother(v)) => Some((from.ip(), DiscoverySource::SnmpBroadcast)),
                 _ => None,
             },
-            Ok((_, from)) = async { match &mdns { Some(s) => s.recv_from(&mut mdns_buf).await, None => std::future::pending().await } } => {
+            (_, from) = async { match &mdns { Some(s) => datagram(s, &mut mdns_buf).await, None => std::future::pending().await } } => {
                 Some((from.ip(), DiscoverySource::Mdns))
             }
             Some(printer) = probed.recv() => {
@@ -149,6 +150,18 @@ async fn search(ports: Ports, plan: Plan, tx: &mpsc::Sender<DiscoveryEvent>) -> 
         }
     }
     found.len()
+}
+
+/// The next answer. Windows also reports every computer that has no SNMP as a failed read (10054).
+/// `select!` would drop the branch then and look again only at the next tick, one per tick, while
+/// the printer's answer waits behind them.
+async fn datagram(socket: &UdpSocket, buf: &mut [u8]) -> (usize, SocketAddr) {
+    loop {
+        match socket.recv_from(buf).await {
+            Ok(hit) => return hit,
+            Err(_) => tokio::task::yield_now().await,
+        }
+    }
 }
 
 async fn report(found: &mut HashMap<String, Printer>, printer: Printer, tx: &mpsc::Sender<DiscoveryEvent>) {

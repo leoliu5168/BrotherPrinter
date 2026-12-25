@@ -9,6 +9,7 @@ use tokio::net::TcpStream;
 
 const PATIENCE: Duration = Duration::from_millis(2500);
 const WAKE_LIMIT: Duration = Duration::from_secs(25);
+const REFUSED_LIMIT: Duration = Duration::from_millis(2800);
 
 const OIDS: [&str; 12] = [
     snmp::PANEL,
@@ -178,7 +179,7 @@ pub async fn wake(ip: IpAddr, ports: Ports, ctx: &JobCtx) -> Result<()> {
     let started = Instant::now();
     ctx.report(JobPhase::Waking, None, None, None);
     let work = async {
-        let mut refused = 0;
+        let mut refused: Option<Instant> = None;
         loop {
             match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect((ip, ports.raw))).await {
                 Ok(Ok(mut socket)) => {
@@ -186,10 +187,10 @@ pub async fn wake(ip: IpAddr, ports: Ports, ctx: &JobCtx) -> Result<()> {
                     let _ = socket.shutdown().await;
                     return Ok(());
                 }
-                // Something at this address actively says no: not a sleeping printer.
+                // Something at this address actively says no. A printer that is starting up does
+                // that for a moment, while its SNMP side already answers at once.
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    refused += 1;
-                    if refused >= 4 {
+                    if refused.get_or_insert_with(Instant::now).elapsed() > REFUSED_LIMIT {
                         return Err(AppError::new(ErrorCode::Unreachable, format!("{ip}:{} refused the connection", ports.raw)));
                     }
                 }
@@ -198,6 +199,7 @@ pub async fn wake(ip: IpAddr, ports: Ports, ctx: &JobCtx) -> Result<()> {
                 }
                 _ => {}
             }
+            tokio::time::sleep(Duration::from_millis(200)).await;
             // Deep sleep listens to little; SNMP is among it.
             let _ = snmp::get(ip, ports.snmp, &[snmp::PANEL], Duration::from_millis(400)).await;
         }

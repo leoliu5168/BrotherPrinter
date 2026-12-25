@@ -17,6 +17,8 @@ const ANSWER: Duration = Duration::from_secs(10);
 /// The lamp warms up before the first line; afterwards data flows steadily.
 const FIRST_DATA: Duration = Duration::from_secs(45);
 const NEXT_DATA: Duration = Duration::from_secs(30);
+/// The end-of-job byte follows the end of the page at once, if it comes at all.
+const AFTER_PAGE: Duration = Duration::from_secs(4);
 
 fn protocol(what: &str, bytes: &[u8]) -> AppError {
     let hex: Vec<String> = bytes.iter().take(256).map(|b| format!("{b:02x}")).collect();
@@ -164,14 +166,7 @@ async fn negotiate(socket: &mut TcpStream, req: &ScanRequest, mode: &str) -> Res
     };
     let command = format!("\x1bI\nR={dpi},{dpi}\nM={mode}\n");
     send(socket, command).await?;
-    let mut head = [0u8; 2];
-    read_exact(socket, &mut head, ANSWER).await?;
-    let len = usize::from(u16::from_le_bytes(head));
-    if !(5..=512).contains(&len) {
-        return Err(protocol("unexpected reply to ESC I", &head));
-    }
-    let mut text = vec![0; len];
-    read_exact(socket, &mut text, ANSWER).await?;
+    let text = read_info(socket).await?;
     let fields: Vec<u32> = String::from_utf8_lossy(&text)
         .trim_matches(|c: char| c == '\0' || c.is_whitespace())
         .split(',')
@@ -196,11 +191,27 @@ async fn send(socket: &mut TcpStream, text: String) -> Result<()> {
     socket.write_all(&bytes).await.map_err(lost)
 }
 
-async fn read_exact(socket: &mut TcpStream, buf: &mut [u8], patience: Duration) -> Result<()> {
-    match tokio::time::timeout(patience, socket.read_exact(buf)).await {
-        Err(_) => Err(AppError::new(ErrorCode::Timeout, "the scanner stopped answering")),
-        Ok(Err(e)) => Err(lost(e)),
-        Ok(Ok(_)) => Ok(()),
+/// The reply to `ESC I`: two bytes of length, then text. Anything else goes into the error as a
+/// whole; the first two bytes alone would not tell what this machine speaks.
+async fn read_info(socket: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 512];
+    let mut patience = ANSWER;
+    loop {
+        if let [a, b, text @ ..] = &got[..] {
+            let len = usize::from(u16::from_le_bytes([*a, *b]));
+            if (5..=512).contains(&len) && text.len() >= len {
+                return Ok(text[..len].to_vec());
+            }
+        }
+        match tokio::time::timeout(patience, socket.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 && got.len() < 1024 => got.extend_from_slice(&buf[..n]),
+            _ if !got.is_empty() => return Err(protocol("unexpected reply to ESC I", &got)),
+            Ok(Err(e)) => return Err(lost(e)),
+            Ok(Ok(_)) => return Err(AppError::new(ErrorCode::ConnectionLost, "the scanner hung up without an answer")),
+            Err(_) => return Err(AppError::new(ErrorCode::Timeout, "the scanner stopped answering")),
+        }
+        patience = Duration::from_secs(3);
     }
 }
 
@@ -227,13 +238,24 @@ async fn receive(
     let mut chunk = Vec::with_capacity(64 << 10);
     let mut patience = FIRST_DATA;
     loop {
-        let n = match tokio::time::timeout(patience, socket.read(&mut buf)).await {
-            Err(_) => return Err(AppError::new(ErrorCode::Timeout, "the scanner stopped sending")),
-            Ok(Err(e)) => return Err(lost(e)),
-            Ok(Ok(0)) => return Err(AppError::new(ErrorCode::ConnectionLost, "the scanner hung up in the middle of the page")),
-            Ok(Ok(n)) => n,
+        let end = match tokio::time::timeout(patience, socket.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => Ok(n),
+            Err(_) => Err(AppError::new(ErrorCode::Timeout, "the scanner stopped sending")),
+            Ok(Err(e)) => Err(lost(e)),
+            Ok(Ok(_)) => Err(AppError::new(ErrorCode::ConnectionLost, "the scanner hung up in the middle of the page")),
         };
-        patience = NEXT_DATA;
+        let n = match end {
+            Ok(n) => n,
+            Err(e) => match parser.format() {
+                // The page is here; only the goodbye is missing.
+                Some(format) if parser.page_ended() => {
+                    out.flush().await.map_err(disk)?;
+                    return Ok(format);
+                }
+                _ => return Err(parser.explain(e)),
+            },
+        };
+        patience = if parser.page_ended() { AFTER_PAGE } else { NEXT_DATA };
         chunk.clear();
         let done = parser.feed(&buf[..n], &mut chunk)?;
         out.write_all(&chunk).await.map_err(disk)?;
@@ -315,6 +337,8 @@ pub(crate) struct Parser {
     pages: u32,
     raw: Option<Raw>,
     jpeg: bool,
+    /// Real image data was seen, so the records are understood.
+    proven: bool,
 }
 
 #[derive(Default)]
@@ -343,6 +367,19 @@ impl Parser {
 
     fn fail(&self, what: &str) -> AppError {
         protocol(&format!("{what} (record type {:02x} at byte {})", self.kind, self.seen), &self.head)
+    }
+
+    fn page_ended(&self) -> bool {
+        self.pages > 0 || matches!(self.state, State::PageEnd(_))
+    }
+
+    /// Records that are read wrongly mostly end in waiting for data that never comes. That is not
+    /// a network problem: say so, and keep the bytes for the report.
+    fn explain(&self, e: AppError) -> AppError {
+        if self.head.is_empty() || (self.proven && self.format().is_some()) {
+            return e;
+        }
+        self.fail(&e.detail)
     }
 
     /// Returns true at the end of the job.
@@ -428,6 +465,7 @@ impl Parser {
         if self.raw.is_none() && !self.jpeg {
             if self.kind & 0x20 != 0 || data.starts_with(&[0xFF, 0xD8]) {
                 self.jpeg = true;
+                self.proven = data.starts_with(&[0xFF, 0xD8]);
             } else {
                 self.raw = Some(Raw::default());
             }
@@ -452,6 +490,7 @@ impl Parser {
         if raw.width == 0 {
             raw.width = line.len();
             raw.channels = if plane == 0 { 1 } else { 3 };
+            self.proven = true;
         }
         if line.len() != raw.width || (raw.channels == 1) != (plane == 0) {
             return Err(self.fail("line lengths differ"));
@@ -584,6 +623,15 @@ fn clean_text(gray: &mut [u8], width: usize) {
         });
         *p = level.unwrap_or(255) as f32;
     }
+    // A dark cover that fills the glass, seen from what stands out: light letters. The ground is ink
+    // then, and there is no paper in sight; on a brown envelope the letters are the darker part.
+    let brightest = paper.iter().copied().fold(0.0, f32::max);
+    if brightest < 150.0 {
+        let count = |hit: &dyn Fn(f32) -> bool| gray.iter().step_by(3).filter(|g| hit(f32::from(**g))).count();
+        if count(&|g| g > brightest * 1.3) > count(&|g| g < brightest * 0.7) {
+            paper.fill(235.0);
+        }
+    }
     // Shadows darken gradually. A tile much darker than its neighbours is solid ink, whose paper
     // level is that of the surroundings; large areas are filled in from their edges.
     for _ in 0..columns.max(rows) {
@@ -613,7 +661,8 @@ fn clean_text(gray: &mut [u8], width: usize) {
             let top = at(tx, ty) * (1.0 - wx) + at(tx + 1, ty) * wx;
             let bottom = at(tx, ty + 1) * (1.0 - wx) + at(tx + 1, ty + 1) * wx;
             let ratio = f32::from(gray[y * width + x]) / (top * (1.0 - wy) + bottom * wy);
-            gray[y * width + x] = ((ratio - 0.55) / 0.30 * 255.0).clamp(0.0, 255.0) as u8;
+            // Pencil is only a little darker than paper, and has to stay at least as dark as it was.
+            gray[y * width + x] = ((ratio - 0.55) / 0.39 * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -808,5 +857,25 @@ mod tests {
         let mut g: Vec<u8> = (0..w * h).map(|i| if ink(i % w, i / w) { 84 } else { 234 }).collect();
         clean_text(&mut g, w);
         assert!(g.iter().enumerate().all(|(i, v)| *v == if ink(i % w, i / w) { 0 } else { 255 }));
+    }
+
+    #[test]
+    fn pencil_does_not_fade_and_covers_do_not_vanish() {
+        // Strokes of 2 pixels: a pencil line reflects about 85 % of what the paper does.
+        let (w, h) = (640, 640);
+        let stroke = |i: usize| i % w % 25 < 2 && i / w % 64 < 30;
+        let mut g: Vec<u8> = (0..w * h).map(|i| if stroke(i) { 200 } else { 236 }).collect();
+        clean_text(&mut g, w);
+        assert!((0..w * h).all(|i| if stroke(i) { g[i] < 200 } else { g[i] == 255 }));
+
+        // Small light letters on a cover without any white around it, then dark ones on brown paper.
+        for (ground, letter) in [(110u8, 230u8), (145, 50)] {
+            let mut g: Vec<u8> = (0..w * h).map(|i| if stroke(i) { letter } else { ground }).collect();
+            clean_text(&mut g, w);
+            for (i, v) in g.iter().enumerate() {
+                let light = stroke(i) == (letter > ground);
+                assert!(if light { *v > 220 } else { *v < 40 }, "{letter} on {ground}: {v} at {i}");
+            }
+        }
     }
 }
