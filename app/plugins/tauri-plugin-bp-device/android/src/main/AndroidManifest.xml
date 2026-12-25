@@ -83,6 +83,20 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- Name and icon are the app's. Android only lists it with this permission, which keeps
+             everybody but Android itself out. -->
+        <service
+            android:name="tw.swiftprint.device.SwiftPrintService"
+            android:exported="true"
+            android:permission="android.permission.BIND_PRINT_SERVICE">
+            <intent-filter>
+                <action android:name="android.printservice.PrintService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.printservice"
+                android:resource="@xml/swiftprint_print_service" />
+        </service>
+
         <!-- Not androidx's FileProvider itself: Tauri's template already declares that one. -->
         <provider
             android:name="tw.swiftprint.device.SharedFiles"

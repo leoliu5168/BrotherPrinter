@@ -7,4 +7,7 @@
 -keep class tw.swiftprint.device.Bridge {
   public static void tell(java.lang.String, java.lang.String);
 }
+-keep class tw.swiftprint.device.Native {
+  native <methods>;
+}
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault

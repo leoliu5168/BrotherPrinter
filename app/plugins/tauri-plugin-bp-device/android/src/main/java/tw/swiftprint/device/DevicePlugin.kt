@@ -5,11 +5,15 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.print.PrintManager
 import android.provider.Settings
+import android.util.Log
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.core.app.ActivityCompat
@@ -221,6 +225,22 @@ class DevicePlugin(activity: Activity) : Plugin(activity) {
         invoke.resolve()
     }
 
+    // --- printing from other apps ---
+
+    @Command
+    fun printServiceEnabled(invoke: Invoke) = invoke.resolve(JSObject().put("enabled", printServiceEnabled(context) as Any?))
+
+    @Command
+    fun openPrintServiceSettings(invoke: Invoke) {
+        val activity = MainScreen.activity ?: return gone(invoke)
+        try {
+            activity.startActivity(Intent(Settings.ACTION_PRINT_SETTINGS))
+            invoke.resolve()
+        } catch (e: ActivityNotFoundException) {
+            invoke.reject("no print settings", NOT_SUPPORTED)
+        }
+    }
+
     // --- helpers ---
 
     private fun files(invoke: Invoke): List<File> {
@@ -241,8 +261,26 @@ class DevicePlugin(activity: Activity) : Plugin(activity) {
         }
     }
 
-    private companion object {
+    internal companion object {
+        /** Whether Android offers us in its print dialog. Null when it does not tell. */
+        fun printServiceEnabled(context: Context): Boolean? {
+            if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_PRINTING)) return false
+            val service = ComponentName(context, SwiftPrintService::class.java)
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.getSystemService(PrintManager::class.java).isPrintServiceEnabled(service)
+                } else {
+                    // A list of those that were switched off. A service that is new is on.
+                    val off = Settings.Secure.getString(context.contentResolver, "disabled_print_services").orEmpty()
+                    off.split(':').none { ComponentName.unflattenFromString(it) == service }
+                }
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "print service state unknown", e)
+                null
+            }
+        }
+
         /** Milliseconds. Nobody reads a question and answers it in this time. */
-        const val NOT_A_HUMAN = 400
+        private const val NOT_A_HUMAN = 400
     }
 }

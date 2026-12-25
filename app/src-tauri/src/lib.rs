@@ -1,5 +1,7 @@
 //! The shell around the engine: window, commands, events. What the page may call is listed in
 //! `app/ui/src/lib/tauri.ts`; the work itself happens in `bp-engine`.
+#[cfg(target_os = "android")]
+mod android;
 mod commands;
 mod events;
 mod files;
@@ -115,11 +117,11 @@ fn ports() -> Ports {
 }
 
 fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    // On Android the print service uses the same two folders; see android.rs.
     let cache = app.path().app_cache_dir()?.join("work");
     files::empty_exports(&cache);
     let config = EngineConfig { cache_dir: cache.clone(), config_dir: app.path().app_config_dir()?, ports: ports() };
-    // The engine takes the runtime it is created in for its own tasks.
-    let (engine, events) = tauri::async_runtime::block_on(async { Engine::new(config) });
+    let (engine, events) = system::engine(config);
     app.manage(Shell {
         engine,
         allowed: Allowed::new(&cache),

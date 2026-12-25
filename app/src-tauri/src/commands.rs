@@ -49,6 +49,8 @@ pub fn all() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         start_setup,
         pick_driver,
         open_driver_page,
+        print_service_enabled,
+        open_print_service_settings,
         export_report,
         ui_ready,
     ]
@@ -270,6 +272,17 @@ async fn pick_driver(app: AppHandle) -> Result<Option<PathBuf>> {
 #[tauri::command]
 async fn open_driver_page(app: AppHandle) -> Result<()> {
     system::open_driver_page(&app).await
+}
+
+/// Android: whether other apps can print with us. None when the system does not tell.
+#[tauri::command]
+async fn print_service_enabled(app: AppHandle) -> Result<Option<bool>> {
+    app.device().print_service_enabled().await
+}
+
+#[tauri::command]
+async fn open_print_service_settings(app: AppHandle) -> Result<()> {
+    app.device().open_print_service_settings().await
 }
 
 #[tauri::command]

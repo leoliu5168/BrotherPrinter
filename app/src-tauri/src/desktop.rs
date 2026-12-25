@@ -1,15 +1,21 @@
 //! Dialogs, file manager and browser of a computer.
 use crate::{files, window, ShellExt};
+use bp_engine::{Engine, EngineConfig, Event};
 use bp_types::*;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Builder, Manager, Wry};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc::UnboundedReceiver, oneshot};
 
 const DRIVER_PAGE: &str = "https://support.brother.com/g/b/downloadtop.aspx?c=tw&lang=zh&prod=dcp1610w_eu_as";
 const PICTURES: [&str; 5] = ["jpg", "jpeg", "png", "webp", "bmp"];
 const OFFICE: [&str; 6] = ["docx", "doc", "pptx", "ppt", "xlsx", "xls"];
+
+/// It takes the runtime it is created in for its own tasks.
+pub fn engine(config: EngineConfig) -> (Engine, UnboundedReceiver<Event>) {
+    tauri::async_runtime::block_on(async { Engine::new(config) })
+}
 
 pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
     builder

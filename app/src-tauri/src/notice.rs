@@ -19,7 +19,8 @@ pub struct Notices {
 impl Notices {
     /// `jobs` are all that are known, `job` is the one with news.
     pub fn update<R: tauri::Runtime>(&mut self, device: &tauri_plugin_bp_device::Device<R>, jobs: &BTreeMap<String, JobUpdate>, job: &JobUpdate) {
-        let notice = running(jobs);
+        let ours = |j: &&JobUpdate| !crate::android::is_system_job(&j.id);
+        let notice = running(jobs.values().filter(ours));
         let due = match (&notice, &self.shown) {
             (None, None) => false,
             // New words at once, a longer bar when it is time.
@@ -32,15 +33,15 @@ impl Notices {
             device.show_job(notice.as_ref());
             self.shown = notice.map(|n| (n, Instant::now()));
         }
-        if let Some((title, text)) = ended(job) {
+        if let Some((title, text)) = Some(job).filter(ours).and_then(ended) {
             device.job_ended(&job.id, &title, &text);
         }
     }
 }
 
 /// The one that the machine is busy with; how many wait behind it.
-fn running(jobs: &BTreeMap<String, JobUpdate>) -> Option<JobNotice> {
-    let active = || jobs.values().filter(|j| !j.phase.is_final());
+fn running<'a>(jobs: impl Iterator<Item = &'a JobUpdate> + Clone) -> Option<JobNotice> {
+    let active = || jobs.clone().filter(|j| !j.phase.is_final());
     let job = active().find(|j| j.phase != JobPhase::Queued).or_else(|| active().next())?;
     let title = match job.kind {
         JobKind::Print if job.title.is_empty() => "正在列印掃描的文件".into(),
@@ -49,6 +50,15 @@ fn running(jobs: &BTreeMap<String, JobUpdate>) -> Option<JobNotice> {
         JobKind::Copy => "正在影印".into(),
         JobKind::Setup => return None,
     };
+    let mut text = progress_words(job);
+    let behind = active().count() - 1;
+    if behind > 0 {
+        text += &format!("，後面還有 {behind} 件");
+    }
+    Some(JobNotice { id: job.id.clone(), title, text, progress: job.progress.map(|p| (p * 100.0) as u8) })
+}
+
+fn progress_words(job: &JobUpdate) -> String {
     let mut text = match job.phase {
         JobPhase::Queued => "排隊中",
         JobPhase::Waking => "正在喚醒印表機",
@@ -65,11 +75,7 @@ fn running(jobs: &BTreeMap<String, JobUpdate>) -> Option<JobNotice> {
             None => format!("，第 {page} 頁"),
         };
     }
-    let behind = active().count() - 1;
-    if behind > 0 {
-        text += &format!("，後面還有 {behind} 件");
-    }
-    Some(JobNotice { id: job.id.clone(), title, text, progress: job.progress.map(|p| (p * 100.0) as u8) })
+    text
 }
 
 /// Title and text for a job that has just ended. None when there is nothing to tell: it runs
@@ -90,16 +96,90 @@ fn ended(job: &JobUpdate) -> Option<(String, String)> {
             Some((format!("{what}完成"), text))
         }
         JobPhase::Failed => {
-            let (title, hint) = error_words(job.error.as_ref().map_or(ErrorCode::Internal, |e| e.code));
             let name = if job.title.is_empty() { String::new() } else { format!("{}：", job.title) };
-            Some((format!("{what}沒有完成"), format!("{name}{title}。{hint}")))
+            Some((format!("{what}沒有完成"), name + &failure_words(job)))
         }
         _ => None,
     }
 }
 
+fn failure_words(job: &JobUpdate) -> String {
+    error_sentence(job.error.as_ref().map_or(ErrorCode::Internal, |e| e.code))
+}
+
+pub fn error_sentence(code: ErrorCode) -> String {
+    let (title, hint) = error_words(code);
+    format!("{title}。{hint}")
+}
+
+// ------------------------------------------------- jobs that other apps sent ---
+
+/// `SystemJobs.update` in the plugin knows these states.
+#[derive(Debug, Clone, PartialEq)]
+pub struct News {
+    pub state: &'static str,
+    pub progress: Option<f32>,
+    pub text: String,
+}
+
+/// `trouble`: what the machine waits for the user to put right.
+pub fn news(job: &JobUpdate, trouble: Option<ErrorCode>) -> News {
+    let (state, text) = match (job.phase, trouble) {
+        (JobPhase::Done, _) => ("done", String::new()),
+        (JobPhase::Cancelled, _) => ("cancelled", String::new()),
+        (JobPhase::Failed, _) => ("failed", failure_words(job)),
+        (JobPhase::Queued, _) | (_, None) => ("running", progress_words(job)),
+        (_, Some(code)) => ("blocked", error_sentence(code)),
+    };
+    News { state, progress: job.progress, text }
+}
+
+pub fn new_job(id: &str, title: String) -> JobUpdate {
+    JobUpdate {
+        id: id.into(),
+        kind: JobKind::Print,
+        title,
+        phase: JobPhase::Queued,
+        progress: None,
+        page: None,
+        pages: None,
+        error: None,
+        scanned: Vec::new(),
+        elapsed_ms: 0,
+    }
+}
+
+/// What keeps the machine from going on, if anything does.
+pub fn trouble(status: &PrinterStatus) -> Option<ErrorCode> {
+    status.alerts.iter().filter(|a| a.severity == Severity::Error).find_map(|a| match a.code {
+        AlertCode::NoPaper => Some(ErrorCode::NoPaper),
+        AlertCode::PaperJam => Some(ErrorCode::PaperJam),
+        AlertCode::CoverOpen => Some(ErrorCode::CoverOpen),
+        AlertCode::NoToner => Some(ErrorCode::NoToner),
+        _ => None,
+    })
+}
+
+/// The line under a printer's name in Android's list.
+pub fn printer_words(printer: &Printer, status: Option<&PrinterStatus>) -> String {
+    let state = status.map(|s| match (trouble(s), s.state) {
+        (Some(code), _) => error_words(code).0,
+        (_, DeviceState::Ready) => "可以列印",
+        (_, DeviceState::Sleeping) => "休眠中，會自己醒來",
+        (_, DeviceState::WarmingUp) => "正在暖機",
+        (_, DeviceState::Printing) => "正在列印",
+        (_, DeviceState::Attention) => "請看機器螢幕上的訊息",
+        (_, DeviceState::Offline) => "沒有回應，請確認電源已開啟",
+        (_, DeviceState::Unknown) => "",
+    });
+    match state {
+        Some(words) if !words.is_empty() => format!("{words}（{}）", printer.ip),
+        _ => printer.ip.to_string(),
+    }
+}
+
 /// `errorCopy` in copy.ts: what is wrong, and what to do about it.
-pub fn error_words(code: ErrorCode) -> (&'static str, &'static str) {
+fn error_words(code: ErrorCode) -> (&'static str, &'static str) {
     match code {
         ErrorCode::Unreachable => ("連不到印表機", "請確認印表機電源已開啟，並且和手機在同一個網路。"),
         ErrorCode::Timeout => ("印表機太久沒有回應", "按一下機器上任一按鍵喚醒它，再試一次。"),
@@ -137,14 +217,59 @@ mod tests {
     fn shows_the_job_the_machine_is_busy_with() {
         let mut busy = job("job-2", JobKind::Print, JobPhase::Sending);
         (busy.page, busy.pages, busy.progress) = (Some(2), Some(5), Some(0.359));
-        let notice = running(&all(&[job("job-1", JobKind::Copy, JobPhase::Queued), busy, job("job-0", JobKind::Scan, JobPhase::Done)])).unwrap();
+        let notice = running(all(&[job("job-1", JobKind::Copy, JobPhase::Queued), busy, job("job-0", JobKind::Scan, JobPhase::Done)]).values()).unwrap();
         assert_eq!((notice.id.as_str(), notice.title.as_str()), ("job-2", "正在列印 報告.docx"));
         assert_eq!(notice.text, "正在傳送到印表機，第 2 頁，共 5 頁，後面還有 1 件");
         assert_eq!(notice.progress, Some(35));
 
-        let waiting = running(&all(&[job("job-1", JobKind::Copy, JobPhase::Queued)])).unwrap();
+        let waiting = running(all(&[job("job-1", JobKind::Copy, JobPhase::Queued)]).values()).unwrap();
         assert_eq!((waiting.title.as_str(), waiting.text.as_str(), waiting.progress), ("正在影印", "排隊中", None));
-        assert_eq!(running(&all(&[job("job-1", JobKind::Scan, JobPhase::Failed)])), None);
+        assert_eq!(running(all(&[job("job-1", JobKind::Scan, JobPhase::Failed)]).values()), None);
+    }
+
+    #[test]
+    fn tells_android_about_its_jobs() {
+        let mut sending = job("1", JobKind::Print, JobPhase::Sending);
+        sending.progress = Some(0.5);
+        assert_eq!(news(&sending, None), News { state: "running", progress: Some(0.5), text: "正在傳送到印表機".into() });
+        let blocked = news(&sending, Some(ErrorCode::NoPaper));
+        assert_eq!(blocked.state, "blocked");
+        assert!(blocked.text.starts_with("沒有紙了。"));
+        // Somebody else's paper is not its business while it waits for its turn.
+        assert_eq!(news(&new_job("1", String::new()), Some(ErrorCode::NoPaper)).state, "running");
+        assert_eq!(news(&job("1", JobKind::Print, JobPhase::Done), Some(ErrorCode::NoPaper)).state, "done");
+        assert_eq!(news(&job("1", JobKind::Print, JobPhase::Failed), None).state, "failed");
+    }
+
+    #[test]
+    fn describes_a_printer_in_the_print_dialog() {
+        let printer = Printer {
+            id: "x".into(),
+            name: "Brother DCP-1610W".into(),
+            model: "DCP-1610W".into(),
+            ip: [192, 168, 1, 9].into(),
+            mac: None,
+            serial: None,
+            can_print: true,
+            can_scan: true,
+            source: DiscoverySource::Mdns,
+        };
+        assert_eq!(printer_words(&printer, None), "192.168.1.9");
+        let alert = |code, severity| Alert { code, severity };
+        let status = |state, alerts| PrinterStatus {
+            state,
+            panel_text: None,
+            alerts,
+            toner: Supply::default(),
+            drum: Supply::default(),
+            page_count: None,
+            firmware: None,
+            uptime_secs: None,
+            latency_ms: None,
+            updated_at: 0,
+        };
+        assert_eq!(printer_words(&printer, Some(&status(DeviceState::Ready, vec![alert(AlertCode::LowToner, Severity::Warning)]))), "可以列印（192.168.1.9）");
+        assert_eq!(printer_words(&printer, Some(&status(DeviceState::Attention, vec![alert(AlertCode::NoPaper, Severity::Error)]))), "沒有紙了（192.168.1.9）");
     }
 
     #[test]

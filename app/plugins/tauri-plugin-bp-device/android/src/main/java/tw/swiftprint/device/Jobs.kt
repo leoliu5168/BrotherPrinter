@@ -48,12 +48,12 @@ internal object Jobs {
         val before = current
         current = job
         if (job == null) {
-            if (before != null) Phone.stayAwake(false)
+            if (before != null) Phone.stayAwake(false, "app")
             JobService.running?.finish()
             return
         }
         if (before == null) {
-            Phone.stayAwake(true)
+            Phone.stayAwake(true, "app")
             askForNotifications()
         }
         if (JobService.running == null) startService() else if (job != before) manager.notify(RUNNING_ID, notification(job))

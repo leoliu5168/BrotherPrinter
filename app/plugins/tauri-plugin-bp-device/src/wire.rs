@@ -29,6 +29,11 @@ pub struct Place {
 }
 
 #[derive(Deserialize)]
+pub struct Enabled {
+    pub enabled: Option<bool>,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum Event {
     WifiChanged { wifi: Wifi },

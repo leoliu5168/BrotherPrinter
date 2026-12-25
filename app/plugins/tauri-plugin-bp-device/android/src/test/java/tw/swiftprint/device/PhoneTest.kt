@@ -105,19 +105,7 @@ class PhoneTest {
     @Before
     fun setUp() {
         PluginManager.activity = null
-        // On a phone these live and die with the process; here all tests share one.
-        fun reset(of: Any, field: String, value: Any?) = of.javaClass.getDeclaredField(field).apply { isAccessible = true }.set(of, value)
-        reset(Events, "channel", null)
-        reset(Incoming, "started", false)
-        reset(SystemBars, "chosen", null)
-        reset(MainScreen, "visible", false)
-        reset(Jobs, "current", null)
-        reset(Phone, "multicast", null)
-        reset(Phone, "radio", null)
-        reset(Phone, "processor", null)
-        JobService::class.java.getDeclaredField("running").apply { isAccessible = true }.set(null, null)
-        MainScreen.onVisible = null
-        MainScreen.keepAwake(false)
+        newProcess(app)
         Media.rows.clear(); Media.log.clear()
         Robolectric.buildContentProvider(Docs::class.java).create("other.docs")
         Robolectric.buildContentProvider(Media::class.java).create("media")

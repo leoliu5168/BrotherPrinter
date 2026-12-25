@@ -19,6 +19,8 @@ use desktop as imp;
 use mobile as imp;
 
 pub use imp::Device;
+#[cfg(target_os = "android")]
+pub use mobile::{attach, tell};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WifiInfo {

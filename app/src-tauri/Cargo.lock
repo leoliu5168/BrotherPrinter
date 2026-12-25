@@ -5640,6 +5640,7 @@ dependencies = [
  "bp-office",
  "bp-types",
  "bp-windows",
+ "jni",
  "serde",
  "serde_json",
  "tauri",

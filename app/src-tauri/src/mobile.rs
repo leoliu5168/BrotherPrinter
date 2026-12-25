@@ -1,5 +1,6 @@
 //! The phone's own file chooser, Downloads folder and share sheet, and a program that can outlive
 //! its window.
+use crate::android::print_service_connected;
 use crate::{commands, files, lock, page_gone, window, ShellExt};
 use bp_types::*;
 use std::path::PathBuf;
@@ -7,6 +8,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use tauri::{AppHandle, Builder, Manager, RunEvent, WindowEvent, Wry};
 use tauri_plugin_bp_device::DeviceExt;
+
+/// The print service may have made it already.
+pub use crate::android::engine;
 
 pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
     builder
@@ -23,7 +27,7 @@ pub fn on_run_event(app: &AppHandle, event: RunEvent) {
         // The last window is gone.
         RunEvent::ExitRequested { code: None, api, .. } => {
             let next = lock(&NEXT_ACTIVITY).take();
-            if next.is_some() || app.shell().working.load(Ordering::Relaxed) {
+            if next.is_some() || app.shell().working.load(Ordering::Relaxed) || print_service_connected() {
                 api.prevent_exit();
             }
             if let Some(activity) = next {

@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal object Bridge {
     private val main = Handler(Looper.getMainLooper())
 
-    /** Called by Rust, src/mobile.rs, from any of its threads. */
+    /** Called by Rust, src/mobile.rs of this plugin, from any of its threads. */
     @JvmStatic
     fun tell(command: String, json: String) {
         main.post {
@@ -27,11 +27,13 @@ internal object Bridge {
 
     private fun handle(command: String, args: JSONObject) {
         when (command) {
-            "setMulticast" -> Phone.hearMulticast(args.getBoolean("on"))
+            "setMulticast" -> Phone.hearMulticast(args.getBoolean("on"), "app")
             "keepScreenOn" -> MainScreen.keepAwake(args.getBoolean("on"))
             "setDark" -> SystemBars.setDark(args.getBoolean("dark"))
             "job" -> Jobs.show(args.optJSONObject("job")?.let(::RunningJob))
             "jobEnded" -> Jobs.ended(args.getString("id"), args.getString("title"), args.getString("text"))
+            "printer" -> Printers.found(args)
+            "systemJob" -> SystemJobs.update(args)
             else -> Log.e(TAG, "unknown: $command")
         }
     }

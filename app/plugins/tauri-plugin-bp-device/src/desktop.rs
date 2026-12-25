@@ -31,6 +31,14 @@ impl<R: Runtime> Device<R> {
     pub async fn pick_files(&self) -> Result<Vec<PathBuf>> {
         unsupported()
     }
+    /// Whether other apps can print with us. None when Android does not tell.
+    pub async fn print_service_enabled(&self) -> Result<Option<bool>> {
+        unsupported()
+    }
+    /// Android's page where print services are switched on and off.
+    pub async fn open_print_service_settings(&self) -> Result<()> {
+        unsupported()
+    }
     /// Stores the files in Downloads/SwiftPrint and returns that place in readable form.
     pub async fn save_to_downloads(&self, _files: &[PathBuf]) -> Result<String> {
         unsupported()
