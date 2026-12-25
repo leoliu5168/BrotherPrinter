@@ -1,7 +1,7 @@
 //! The one window: created hidden, shown when it has something to show, quiet while hidden.
 use crate::{events, ShellExt};
 use bp_types::Theme;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, DragDropEvent, Manager, Url, WebviewWindowBuilder, Window, WindowEvent};
 
@@ -62,7 +62,7 @@ pub fn show(app: &AppHandle) {
         if !window.is_visible().unwrap_or(false) {
             let _ = window.show();
             let _ = window.set_focus();
-            tracing::info!("window shown {} ms after the start", app.state::<Instant>().elapsed().as_millis());
+            tracing::info!("window shown {} ms after the start", app.state::<std::time::Instant>().elapsed().as_millis());
         }
     }
     // A phone shows the page from the start.

@@ -3,6 +3,7 @@
 mod commands;
 mod events;
 mod files;
+mod throttle;
 mod window;
 
 // Dialogs and the file manager on a computer, the phone's own screens on Android.
