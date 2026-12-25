@@ -88,7 +88,7 @@ fn printed(sim: &Sim) -> Vec<Vec<u8>> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn load_preview_print() {
     let mut app = app("print", Options::default()).await;
-    let info = app.engine.document_info(&app.image()).await.unwrap();
+    let info = app.engine.document_info(&app.image(), None).await.unwrap();
     assert_eq!((info.pages, info.kind, info.title.as_str()), (1, DocumentKind::Image, "相片.jpg"));
     let png = app.engine.document_preview(&info.path, 1, 300).await.unwrap();
     assert!(png.starts_with(b"\x89PNG"));
@@ -107,10 +107,10 @@ async fn a_converted_copy_that_was_cleaned_away_is_made_again() {
     let app = app("cleaned", Options::default()).await;
     let path = app.dir.join("筆記.txt");
     std::fs::write(&path, "內容").unwrap();
-    let info = app.engine.document_info(&path).await.unwrap();
+    let info = app.engine.document_info(&path, None).await.unwrap();
     // Android empties the cache folder of an app in the background when space runs out.
     std::fs::remove_file(&info.path).unwrap();
-    let again = app.engine.document_info(&path).await.unwrap();
+    let again = app.engine.document_info(&path, None).await.unwrap();
     assert_eq!(again.pages, 1);
 }
 
@@ -142,7 +142,7 @@ async fn trouble_during_a_job_is_seen_at_once() {
 async fn opening_a_document_wakes_the_printer_in_the_background() {
     let mut app = app("prewake", Options { condition: Condition::DeepSleep, ..Options::default() }).await;
     app.status(DeviceState::Sleeping).await;
-    app.engine.document_info(&app.image()).await.unwrap();
+    app.engine.document_info(&app.image(), None).await.unwrap();
     app.status(DeviceState::Ready).await;
     assert!(printed(&app.sim).is_empty());
 }
@@ -165,7 +165,7 @@ async fn scan_arrange_export_print() {
 
     let pdf = app.dir.join("掃描.pdf");
     assert_eq!(app.engine.export_scan(&ids, ExportFormat::Pdf, &pdf).await.unwrap(), pdf);
-    let info = app.engine.document_info(&pdf).await.unwrap();
+    let info = app.engine.document_info(&pdf, None).await.unwrap();
     assert_eq!((info.pages, info.kind), (2, DocumentKind::Pdf));
 
     let id = app.engine.print_scanned(ids.clone(), print_options()).unwrap();
@@ -320,4 +320,21 @@ async fn diagnostics_end_with_done_and_the_report_is_written() {
     let report = app.engine.export_report(&app.dir.join("report.txt")).await.unwrap();
     let text = std::fs::read_to_string(report).unwrap();
     assert!(text.contains("DCP-1610W") && !text.contains(printer_sim::SERIAL));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_pdf_needs_its_password_once() {
+    let mut app = app("locked", Options::default()).await;
+    let locked = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bp-print/tests/data/locked-aes256.pdf");
+    let code = |r: Result<DocumentInfo>| r.unwrap_err().code;
+    assert_eq!(code(app.engine.document_info(&locked, None).await), ErrorCode::PasswordProtected);
+    assert_eq!(code(app.engine.document_info(&locked, Some("wrong")).await), ErrorCode::PasswordProtected);
+    assert!(app.engine.document_preview(&locked, 1, 100).await.is_err());
+    assert_eq!(app.engine.document_info(&locked, Some("secret-123")).await.unwrap().pages, 2);
+    // From here on previews, printing and opening it again work without asking.
+    app.engine.document_preview(&locked, 1, 100).await.unwrap();
+    assert_eq!(app.engine.document_info(&locked, None).await.unwrap().pages, 2);
+    let request = PrintRequest { path: locked, title: "t".into(), options: print_options() };
+    let id = app.engine.start_print(request).unwrap();
+    assert_eq!(app.finish(&id).await.0.phase, JobPhase::Done);
 }

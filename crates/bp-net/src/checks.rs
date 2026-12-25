@@ -278,8 +278,8 @@ pub async fn report(ip: IpAddr, ports: Ports, host_ssid: Option<&str>) -> String
     let _ = writeln!(out, "[scan]");
     // The scanner dislikes quick reconnects.
     tokio::time::sleep(Duration::from_millis(800)).await;
-    for mode in ["CGRAY", "GRAY64"] {
-        out.push_str(&handshake(ip, ports.scan, mode).await);
+    for (mode, dpi) in [("CGRAY", "300,300"), ("GRAY64", "300,300"), ("CGRAY", "1200,1200"), ("CGRAY", "600,1200")] {
+        out.push_str(&handshake(ip, ports.scan, mode, dpi).await);
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
 
@@ -301,21 +301,21 @@ fn mask(serial: &str) -> String {
     serial.chars().enumerate().map(|(i, c)| if i + 4 < n { '*' } else { c }).collect()
 }
 
-async fn handshake(ip: IpAddr, port: u16, mode: &str) -> String {
+async fn handshake(ip: IpAddr, port: u16, mode: &str, dpi: &str) -> String {
     let run = async {
         let mut socket = TcpStream::connect((ip, port)).await.map_err(|e| e.to_string())?;
         let mut buf = [0u8; 512];
         let n = socket.read(&mut buf).await.map_err(|e| e.to_string())?;
         let greeting = String::from_utf8_lossy(&buf[..n]).trim().to_string();
-        let command = [format!("\x1bI\nR=300,300\nM={mode}\n").as_bytes(), &[0x80]].concat();
+        let command = [format!("\x1bI\nR={dpi}\nM={mode}\n").as_bytes(), &[0x80]].concat();
         socket.write_all(&command).await.map_err(|e| e.to_string())?;
         let n = socket.read(&mut buf).await.map_err(|e| e.to_string())?;
-        Ok::<_, String>(format!("{mode}: greeting {greeting:?}, reply {}", hex(&buf[..n])))
+        Ok::<_, String>(format!("{mode} {dpi}: greeting {greeting:?}, reply {}", hex(&buf[..n])))
     };
     match tokio::time::timeout(Duration::from_secs(6), run).await {
         Ok(Ok(s)) => s + "\n",
-        Ok(Err(e)) => format!("{mode}: {e}\n"),
-        Err(_) => format!("{mode}: no answer\n"),
+        Ok(Err(e)) => format!("{mode} {dpi}: {e}\n"),
+        Err(_) => format!("{mode} {dpi}: no answer\n"),
     }
 }
 

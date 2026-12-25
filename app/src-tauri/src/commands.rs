@@ -153,9 +153,9 @@ async fn pick_files(app: AppHandle) -> Result<Vec<PathBuf>> {
 }
 
 #[tauri::command]
-async fn document_info(shell: State<'_, Shell>, path: PathBuf) -> Result<DocumentInfo> {
+async fn document_info(shell: State<'_, Shell>, path: PathBuf, password: Option<String>) -> Result<DocumentInfo> {
     shell.allowed.check(&path)?;
-    shell.engine.document_info(&path).await
+    shell.engine.document_info(&path, password.as_deref()).await
 }
 
 #[tauri::command]

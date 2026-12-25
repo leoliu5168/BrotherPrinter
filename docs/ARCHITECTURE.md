@@ -39,7 +39,7 @@
 | `select_printer` | `{printer}` | – |
 | `refresh_status` | – | –（結果走事件） |
 | `get_network_info` | – | `NetworkInfo` |
-| `document_info` | `{path}` | `DocumentInfo`（Office 檔會先轉 PDF，可能要數秒；之後預覽與列印都用回傳的 `path`） |
+| `document_info` | `{path, password}` | `DocumentInfo`（Office 檔會先轉 PDF，可能要數秒；之後預覽與列印都用回傳的 `path`） |
 | `cancel_document` | – | –（取消進行中的 `document_info`） |
 | `document_preview` | `{path, page, maxPx}` | `ArrayBuffer` PNG |
 | `start_print` / `start_scan` / `start_copy` | `{request}` | job id `string` |

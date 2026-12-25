@@ -34,26 +34,60 @@ fn disk(e: std::io::Error) -> AppError {
 }
 
 pub async fn scan(ip: IpAddr, ports: Ports, req: &ScanRequest, out_dir: &Path, ctx: &JobCtx) -> Result<Vec<ScannedPage>> {
-    let modes: &[&str] = match req.color {
-        ScanColor::Color => &["CGRAY"],
-        // If this model's grey format turns out to be unreadable, colour is known to be JPEG.
-        ScanColor::Gray | ScanColor::BlackWhite => &["GRAY64", "CGRAY"],
-    };
-    let mut last = None;
-    for mode in modes {
-        match attempt(ip, ports, req, mode, out_dir, ctx).await {
+    let wanted = if req.color == ScanColor::BlackWhite { req.dpi.min(PLAIN_DPI) } else { req.dpi };
+    let mode = if req.color == ScanColor::Color { "CGRAY" } else { "GRAY64" };
+    let mut tries = vec![(mode, wanted)];
+    // A machine that cannot do more may decline instead of answering with less.
+    if wanted > PLAIN_DPI {
+        tries.push((mode, PLAIN_DPI));
+    }
+    // If this model's grey format turns out to be unreadable, colour is known to be JPEG.
+    if mode != "CGRAY" {
+        tries.push(("CGRAY", wanted.min(PLAIN_DPI)));
+    }
+    let mut first = None;
+    for (mode, dpi) in tries {
+        let too_much = supported(dpi) > PLAIN_DPI;
+        match attempt(ip, ports, req, dpi, mode, out_dir, ctx).await {
             Ok(page) => return Ok(vec![page]),
-            Err(e) if e.code == ErrorCode::Protocol => {
-                tracing::warn!("scan mode {mode} failed: {e}");
-                last.get_or_insert(e);
+            Err((e, scanning)) => {
+                let declined = too_much && !scanning && matches!(e.code, ErrorCode::ConnectionLost | ErrorCode::Timeout);
+                if e.code != ErrorCode::Protocol && !declined {
+                    return Err(e);
+                }
+                tracing::warn!("scan mode {mode} at {dpi} dpi failed: {e}");
+                first.get_or_insert(e);
             }
-            Err(e) => return Err(e),
         }
     }
-    Err(last.unwrap_or_else(|| AppError::new(ErrorCode::Internal, "no scan mode")))
+    Err(first.unwrap_or_else(|| AppError::new(ErrorCode::Internal, "no scan mode")))
 }
 
-async fn attempt(ip: IpAddr, ports: Ports, req: &ScanRequest, mode: &str, out_dir: &Path, ctx: &JobCtx) -> Result<ScannedPage> {
+/// The error says whether the scanner had already begun with the page.
+async fn attempt(
+    ip: IpAddr,
+    ports: Ports,
+    req: &ScanRequest,
+    dpi: u16,
+    mode: &str,
+    out_dir: &Path,
+    ctx: &JobCtx,
+) -> Result<ScannedPage, (AppError, bool)> {
+    let mut scanning = false;
+    page(ip, ports, req, dpi, mode, out_dir, ctx, &mut scanning).await.map_err(|e| (e, scanning))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn page(
+    ip: IpAddr,
+    ports: Ports,
+    req: &ScanRequest,
+    dpi: u16,
+    mode: &str,
+    out_dir: &Path,
+    ctx: &JobCtx,
+    scanning: &mut bool,
+) -> Result<ScannedPage> {
     static NTH: AtomicU64 = AtomicU64::new(0);
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let id = format!("scan-{stamp}-{}", NTH.fetch_add(1, Ordering::Relaxed));
@@ -66,7 +100,8 @@ async fn attempt(ip: IpAddr, ports: Ports, req: &ScanRequest, mode: &str, out_di
         _ = ctx.cancel.cancelled() => return Err(AppError::cancelled()),
     };
     let session = async {
-        let window = negotiate(&mut socket, req, mode).await?;
+        let window = negotiate(&mut socket, req, dpi, mode).await?;
+        *scanning = true;
         receive(&mut socket, req, mode, &window, &raw.0, ctx).await.map(|format| (window, format))
     };
     let (window, format) = tokio::select! {
@@ -155,34 +190,54 @@ struct Window {
     height: u32,
 }
 
-/// `ESC I`: tell the scanner what we want and hear what it can do.
-async fn negotiate(socket: &mut TcpStream, req: &ScanRequest, mode: &str) -> Result<Window> {
-    let dpi = match req.dpi {
+/// Above this only colour and grey as they come: everything else needs the whole page in memory.
+pub(crate) const PLAIN_DPI: u16 = 600;
+
+/// The steps Brother's own programs offer; the last is the limit of the carriage's motor.
+fn supported(dpi: u16) -> u16 {
+    match dpi {
         ..=125 => 100,
         126..=175 => 150,
         176..=250 => 200,
         251..=450 => 300,
-        _ => 600,
-    };
-    let command = format!("\x1bI\nR={dpi},{dpi}\nM={mode}\n");
-    send(socket, command).await?;
-    let text = read_info(socket).await?;
-    let fields: Vec<u32> = String::from_utf8_lossy(&text)
-        .trim_matches(|c: char| c == '\0' || c.is_whitespace())
-        .split(',')
-        .map_while(|v| v.trim().parse().ok())
-        .collect();
-    // x dpi, y dpi, ?, width mm, width px, height mm, height px
-    let &[x_dpi, y_dpi, _, _, max_width, _, max_height, ..] = fields.as_slice() else {
-        return Err(protocol("unexpected reply to ESC I", &text));
-    };
-    if x_dpi == 0 || x_dpi != y_dpi || x_dpi > 1200 || max_width < 16 || max_height < 16 {
-        return Err(protocol("implausible reply to ESC I", &text));
+        451..=900 => 600,
+        _ => 1200,
     }
-    let (w, h) = req.paper.size_tenth_mm();
-    let px = |tenth_mm: u32| tenth_mm * x_dpi / 254;
-    // Whole JPEG blocks across, or the last column is garbage.
-    Ok(Window { dpi: x_dpi as u16, width: px(w).min(max_width) / 16 * 16, height: px(h).min(max_height) })
+}
+
+/// `ESC I`: tell the scanner what we want and hear what it can do. The sensor of this machine has
+/// 600 dots per inch while its motor makes 1200 steps, so it may answer with two different numbers
+/// or decline. Then the highest resolution that is the same both ways is used.
+async fn negotiate(socket: &mut TcpStream, req: &ScanRequest, dpi: u16, mode: &str) -> Result<Window> {
+    let mut dpi = supported(dpi);
+    for _ in 0..2 {
+        let command = format!("\x1bI\nR={dpi},{dpi}\nM={mode}\n");
+        send(socket, command).await?;
+        let text = read_info(socket).await?;
+        let fields: Vec<u32> = String::from_utf8_lossy(&text)
+            .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+            .split(',')
+            .map_while(|v| v.trim().parse().ok())
+            .collect();
+        // x dpi, y dpi, ?, width mm, width px, height mm, height px
+        let &[x_dpi, y_dpi, _, _, max_width, _, max_height, ..] = fields.as_slice() else {
+            return Err(protocol("unexpected reply to ESC I", &text));
+        };
+        let lower = x_dpi.min(y_dpi);
+        if !(50..=1200).contains(&lower) || max_width < 16 || max_height < 16 {
+            return Err(protocol("implausible reply to ESC I", &text));
+        }
+        if x_dpi != y_dpi {
+            tracing::info!("the scanner offers {x_dpi} x {y_dpi} dpi");
+            dpi = supported(lower as u16);
+            continue;
+        }
+        let (w, h) = req.paper.size_tenth_mm();
+        let px = |tenth_mm: u32| tenth_mm * x_dpi / 254;
+        // Whole JPEG blocks across, or the last column is garbage.
+        return Ok(Window { dpi: x_dpi as u16, width: px(w).min(max_width) / 16 * 16, height: px(h).min(max_height) });
+    }
+    Err(AppError::new(ErrorCode::Protocol, "the scanner offers no resolution that is the same both ways"))
 }
 
 async fn send(socket: &mut TcpStream, text: String) -> Result<()> {

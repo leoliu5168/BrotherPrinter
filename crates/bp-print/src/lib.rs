@@ -37,10 +37,11 @@ async fn contained<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 
     rx.await.unwrap_or_else(|_| Err(AppError::new(ErrorCode::Internal, "worker vanished")))
 }
 
-pub async fn document_info(path: &Path) -> Result<DocumentInfo> {
-    let path = path.to_path_buf();
+/// `password` opens a protected PDF; without the right one the error is `PasswordProtected`.
+pub async fn document_info(path: &Path, password: Option<&str>) -> Result<DocumentInfo> {
+    let (path, password) = (path.to_path_buf(), password.map(str::to_owned));
     contained(move || {
-        let document = Document::open(&path)?;
+        let document = Document::open(&path, password.as_deref())?;
         Ok(DocumentInfo {
             title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             source_path: path.clone(),
@@ -54,10 +55,10 @@ pub async fn document_info(path: &Path) -> Result<DocumentInfo> {
 }
 
 /// Gray PNG no larger than `max_px` on its long side. `page` is 1-based.
-pub async fn render_preview(path: &Path, page: u32, max_px: u32) -> Result<Vec<u8>> {
-    let path = path.to_path_buf();
+pub async fn render_preview(path: &Path, password: Option<&str>, page: u32, max_px: u32) -> Result<Vec<u8>> {
+    let (path, password) = (path.to_path_buf(), password.map(str::to_owned));
     contained(move || {
-        let mut document = Document::open(&path)?;
+        let mut document = Document::open(&path, password.as_deref())?;
         let (layout, width, height) = Layout::preview(&document, page, max_px.clamp(16, 4096))?;
         let mut gray = vec![255; width * height];
         let mut source = strips(&mut document, page, layout, width, false);
@@ -80,11 +81,12 @@ pub async fn render_preview(path: &Path, page: u32, max_px: u32) -> Result<Vec<u
 
 /// Returns once every byte is accepted by the printer. Copies of a multi-page document come out
 /// sorted (1 2 3, 1 2 3).
-pub async fn print_document(target: SocketAddr, req: &PrintRequest, ctx: &JobCtx) -> Result<()> {
+pub async fn print_document(target: SocketAddr, req: &PrintRequest, password: Option<&str>, ctx: &JobCtx) -> Result<()> {
+    let password = password.map(str::to_owned);
     let PrintRequest { path, title, options } = req.clone();
     let open = {
         move || {
-            let document = Document::open(&path)?;
+            let document = Document::open(&path, password.as_deref())?;
             let count = document.page_count();
             let mut pages = options.pages;
             pages.retain(|p| (1..=count).contains(p));

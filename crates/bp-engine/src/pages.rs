@@ -47,12 +47,73 @@ impl Pages {
         Ok(page.clone())
     }
 
+    /// Copies at a resolution the printer can use: a page scanned at 1200 dpi would take hundreds
+    /// of megabytes to decode, for detail that never reaches the paper. They live as long as the
+    /// second value.
+    pub async fn for_printing(&self, pages: Vec<ScannedPage>) -> Result<(Vec<ScannedPage>, Vec<Copy>)> {
+        let (mut out, mut copies) = (Vec::with_capacity(pages.len()), Vec::new());
+        for page in pages {
+            if page.dpi <= PRINT_DPI {
+                out.push(page);
+                continue;
+            }
+            let copy = Copy(page.path.with_extension("print.jpg"));
+            let (from, to) = (page.path.clone(), copy.0.clone());
+            crate::blocking(move || halve(&from, &to)).await?;
+            out.push(ScannedPage {
+                path: copy.0.clone(),
+                width: page.width / 2,
+                height: page.height / 2,
+                dpi: page.dpi / 2,
+                ..page
+            });
+            copies.push(copy);
+        }
+        Ok((out, copies))
+    }
+
     pub fn remove(&self, id: &str) -> Result<()> {
         let mut list = lock(&self.list);
         let at = list.iter().position(|p| p.id == id).ok_or_else(|| unknown(id))?;
         let page = list.remove(at);
         let _ = std::fs::remove_file(page.path);
         Ok(())
+    }
+}
+
+const PRINT_DPI: u16 = 600;
+
+/// A file that goes away with its owner.
+pub struct Copy(PathBuf);
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Half the size, gray: the printer has no colour.
+fn halve(from: &Path, to: &Path) -> Result<()> {
+    let orientation = File::open(from).and_then(|mut f| read_orientation(&mut f)).map_err(|e| file_error(from, &e))?;
+    let image = decode_scaled(from, 2)?;
+    let (width, height) = (image.width, image.height);
+    let gray = to_gray(image);
+    let encode = |e: jpeg_encoder::EncodingError| AppError::new(ErrorCode::FileAccess, e.to_string());
+    let encoder = jpeg_encoder::Encoder::new_file(to, 92).map_err(encode)?;
+    encoder.encode(&gray, width as u16, height as u16, jpeg_encoder::ColorType::Luma).map_err(encode)?;
+    drop(gray);
+    for _ in 0..turns(orientation.unwrap_or(1)) {
+        rotate_clockwise(to)?;
+    }
+    Ok(())
+}
+
+fn turns(orientation: u8) -> usize {
+    match orientation {
+        6 => 1,
+        3 => 2,
+        8 => 3,
+        _ => 0,
     }
 }
 
@@ -132,17 +193,26 @@ struct Pixels {
 /// Decodes at the smallest DCT scale that still covers `max_px`, so that a thumbnail of a
 /// 600 dpi colour page never needs the 100 MB full image.
 fn decode(path: &Path, max_px: Option<u32>) -> Result<Pixels> {
+    decode_to(path, |w, h| {
+        let long = u32::from(w.max(h));
+        let max = max_px.filter(|max| long > *max)?;
+        let scale = |side: u16| ((u64::from(side) * u64::from(max)).div_ceil(u64::from(long.max(1)))).min(65535) as u16;
+        Some((scale(w), scale(h)))
+    })
+}
+
+fn decode_scaled(path: &Path, divisor: u16) -> Result<Pixels> {
+    decode_to(path, |w, h| Some((w.div_ceil(divisor), h.div_ceil(divisor))))
+}
+
+fn decode_to(path: &Path, size: impl FnOnce(u16, u16) -> Option<(u16, u16)>) -> Result<Pixels> {
     let file = File::open(path).map_err(|e| file_error(path, &e))?;
     let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(file));
     decoder.read_info().map_err(corrupt)?;
     let info = decoder.info().ok_or_else(|| corrupt("no image header"))?;
     let (mut w, mut h) = (info.width, info.height);
-    if let Some(max) = max_px {
-        let long = u32::from(w.max(h));
-        let scale = |side: u16| ((u64::from(side) * u64::from(max)).div_ceil(u64::from(long.max(1)))).min(65535) as u16;
-        if long > max {
-            (w, h) = decoder.scale(scale(w), scale(h)).map_err(corrupt)?;
-        }
+    if let Some((least_w, least_h)) = size(w, h) {
+        (w, h) = decoder.scale(least_w, least_h).map_err(corrupt)?;
     }
     let data = decoder.decode().map_err(corrupt)?;
     let channels = match info.pixel_format {
@@ -220,9 +290,14 @@ pub fn thumbnail(path: &Path, max_px: u32) -> Result<Vec<u8>> {
 
 pub fn decode_gray(path: &Path, dpi: u16) -> Result<bp_print::GrayPage> {
     let image = decode(path, None)?;
+    let (width, height) = (image.width as u32, image.height as u32);
+    Ok(bp_print::GrayPage { width, height, dpi, pixels: to_gray(image) })
+}
+
+/// Rec. 601 luma, in place.
+fn to_gray(image: Pixels) -> Vec<u8> {
     let mut pixels = image.data;
     if image.channels == 3 {
-        // Rec. 601 luma, in place.
         let n = image.width * image.height;
         for i in 0..n {
             let (r, g, b) = (u32::from(pixels[i * 3]), u32::from(pixels[i * 3 + 1]), u32::from(pixels[i * 3 + 2]));
@@ -231,7 +306,7 @@ pub fn decode_gray(path: &Path, dpi: u16) -> Result<bp_print::GrayPage> {
         pixels.truncate(n);
         pixels.shrink_to_fit();
     }
-    Ok(bp_print::GrayPage { width: image.width as u32, height: image.height as u32, dpi, pixels })
+    pixels
 }
 
 #[cfg(test)]
@@ -335,6 +410,26 @@ mod tests {
             assert_eq!(thumbnail(&path, 100).unwrap_err().code, ErrorCode::CorruptFile);
         }
         assert_eq!(thumbnail(&dir.join("missing"), 100).unwrap_err().code, ErrorCode::FileAccess);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn very_fine_scans_are_halved_for_printing_and_keep_their_turn() {
+        let dir = temp("halve");
+        let path = sample(&dir);
+        rotate_clockwise(&path).unwrap();
+        let fine = ScannedPage { id: "a".into(), path, width: 20, height: 40, dpi: 1200 };
+        let normal = ScannedPage { id: "b".into(), path: dir.join("other.jpg"), width: 1, height: 1, dpi: 600 };
+        let pages = Pages::new(dir.join("unused"));
+        let (out, copies) = pages.for_printing(vec![fine.clone(), normal.clone()]).await.unwrap();
+        assert_eq!(out[1], normal);
+        assert_eq!((out[0].width, out[0].height, out[0].dpi), (10, 20, 600));
+        let (w, h, px) = open(&thumbnail(&out[0].path, 100).unwrap());
+        assert_eq!((w, h), (10, 20));
+        // As in the turned original: black on top, white below.
+        assert!(near(px[5 * w + 2], 0) && near(px[17 * w + 5], 255));
+        drop(copies);
+        assert!(!out[0].path.exists() && fine.path.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

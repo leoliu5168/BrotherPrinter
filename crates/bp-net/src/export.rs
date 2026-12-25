@@ -161,6 +161,9 @@ fn pdf<W: Write>(pages: &[ScannedPage], out: &mut Counter<W>) -> std::io::Result
 }
 
 fn png<W: Write>(page: &ScannedPage, out: &mut Counter<W>) -> std::io::Result<()> {
+    if page.dpi > crate::scan::PLAIN_DPI {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "too large for PNG, use PDF or JPG"));
+    }
     let jpeg = inspect(&page.path)?;
     let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(File::open(&page.path)?));
     let pixels = decoder.decode().map_err(|e| invalid(&e.to_string()))?;

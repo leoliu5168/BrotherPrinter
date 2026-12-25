@@ -464,7 +464,7 @@ async fn a_moved_printer_is_found_again() {
 async fn the_report_is_useful_and_discreet() {
     let sim = Sim::start(Options::default()).await;
     let text = capture_report(sim.ip, ports(&sim), Some(printer_sim::SSID)).await;
-    assert!(text.contains("DCP-1610W") && text.contains("CGRAY: greeting \"+OK 200\", reply "), "{text}");
+    assert!(text.contains("DCP-1610W") && text.contains("CGRAY 300,300: greeting \"+OK 200\", reply "), "{text}");
     assert!(!text.contains(printer_sim::SERIAL) && text.contains("***0042"));
     assert!(!text.contains(printer_sim::SSID));
 }
@@ -538,4 +538,28 @@ async fn exports_honour_rotation() {
     assert_eq!(written, [dir.0.join("掃描-1.jpg"), dir.0.join("掃描-2.jpg")]);
     let e = export_pages(&both, ExportFormat::Pdf, &dir.0.join("no/such/folder.pdf")).await.unwrap_err();
     assert_eq!(e.code, ErrorCode::FileAccess);
+}
+
+#[tokio::test]
+async fn the_highest_resolution_is_what_the_machine_can_do() {
+    let dir = Dir::new("dpi");
+    let sim = Sim::start(Options { scan_time: Duration::from_millis(20), ..Options::default() }).await;
+    let small = |dpi, color| ScanRequest { paper: PaperSize::A6, ..request(dpi, color) };
+    let (ctx, _p) = JobCtx::new();
+    // (what the scanner offers, what is asked for, in which mode, what comes out)
+    for (offers, asked, color, dpi) in [
+        ((1200, 1200), 1200, ScanColor::Gray, 1200),
+        ((600, 1200), 1200, ScanColor::Gray, 600),
+        ((600, 600), 1200, ScanColor::Gray, 600),
+        // Declines above 600 by hanging up.
+        ((0, 0), 1200, ScanColor::Gray, 600),
+        // Text needs the whole page in memory.
+        ((1200, 1200), 1200, ScanColor::BlackWhite, 600),
+        ((600, 1200), 200, ScanColor::Color, 200),
+    ] {
+        sim.set(|o| o.optical = offers);
+        let page = scan(sim.ip, ports(&sim), &small(asked, color), &dir.0, &ctx).await.unwrap().remove(0);
+        assert_eq!(page.dpi, dpi, "{offers:?} {asked} {color:?}");
+        assert_eq!((page.width, page.height), (1050 * u32::from(dpi) / 254 / 16 * 16, 1480 * u32::from(dpi) / 254));
+    }
 }

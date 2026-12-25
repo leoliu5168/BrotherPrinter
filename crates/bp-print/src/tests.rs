@@ -86,7 +86,7 @@ async fn a_rectangle_lands_where_it_should() {
     let request =
         PrintRequest { path: path.clone(), title: "t".into(), options: PrintOptions { fit: FitMode::Actual, ..options() } };
     let (ctx, _rx) = JobCtx::new();
-    print_document(at, &request, &ctx).await.unwrap();
+    print_document(at, &request, None, &ctx).await.unwrap();
     let job = sink.await.unwrap();
     assert!(job.starts_with(&[0; 128]) && job.ends_with(b"\x1b%-12345X\n"));
 
@@ -110,7 +110,7 @@ async fn landscape_pages_are_turned_clockwise() {
     let (l, at) = listener().await;
     let sink = receive_all(l);
     let (ctx, _rx) = JobCtx::new();
-    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: options() }, &ctx).await.unwrap();
+    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: options() }, None, &ctx).await.unwrap();
     let pages = hbp::decode::pages(&sink.await.unwrap(), 604);
     let (l, t, r, b) = ink_box(&pages[0]).unwrap();
     // Top left becomes top right, and wide becomes tall.
@@ -128,7 +128,7 @@ async fn page_selection_order_and_sorted_copies() {
     let sink = receive_all(l);
     let opts = PrintOptions { pages: vec![3, 1, 99], copies: 2, fit: FitMode::Actual, ..options() };
     let (ctx, mut rx) = JobCtx::new();
-    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: opts }, &ctx).await.unwrap();
+    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: opts }, None, &ctx).await.unwrap();
     let job = sink.await.unwrap();
     let widths: Vec<_> = hbp::decode::pages(&job, 604)
         .iter()
@@ -148,7 +148,7 @@ async fn page_selection_order_and_sorted_copies() {
     let (l, at) = listener().await;
     let sink = receive_all(l);
     let opts = PrintOptions { pages: vec![2], copies: 7, ..options() };
-    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: opts }, &ctx).await.unwrap();
+    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: opts }, None, &ctx).await.unwrap();
     let job = sink.await.unwrap();
     assert!(job.windows(5).any(|w| w == b"\x1b&l7X"));
     assert_eq!(hbp::decode::pages(&job, 604).len(), 1);
@@ -161,7 +161,7 @@ async fn a_slow_page_is_not_blamed_on_the_network() {
     let (l, at) = listener().await;
     let sink = receive_all(l);
     let (ctx, mut rx) = JobCtx::new();
-    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: options() }, &ctx).await.unwrap();
+    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: options() }, None, &ctx).await.unwrap();
     sink.await.unwrap();
     let phases: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|p| p.phase).collect();
     assert_eq!(phases[..3], [JobPhase::Rendering, JobPhase::Connecting, JobPhase::Sending]);
@@ -235,7 +235,7 @@ async fn cancel_is_quick_and_ends_the_page() {
     let (ctx, mut rx) = JobCtx::new();
     let cancel = ctx.cancel.clone();
     let request = PrintRequest { path: path.clone(), title: "t".into(), options: options() };
-    let job = tokio::spawn(async move { print_document(at, &request, &ctx).await });
+    let job = tokio::spawn(async move { print_document(at, &request, None, &ctx).await });
     while rx.recv().await.unwrap().progress.unwrap_or(0.0) < 0.1 {}
     let at = Instant::now();
     cancel.cancel();
@@ -323,7 +323,7 @@ async fn a_cancel_between_two_pages_adds_no_stray_page_end() {
         let cancel = ctx.cancel.clone();
         let request =
             PrintRequest { path: path.clone(), title: "t".into(), options: PrintOptions { paper: PaperSize::A6, ..options() } };
-        let job = tokio::spawn(async move { print_document(at, &request, &ctx).await });
+        let job = tokio::spawn(async move { print_document(at, &request, None, &ctx).await });
         let mut seen = 0;
         while seen < strip {
             seen += usize::from(rx.recv().await.unwrap().phase == JobPhase::Sending);
@@ -383,7 +383,7 @@ async fn failures_are_told_apart() {
     // Nobody listens.
     let (l, at) = listener().await;
     drop(l);
-    assert_eq!(print_document(at, &request(&good), &ctx).await.unwrap_err().code, ErrorCode::Unreachable);
+    assert_eq!(print_document(at, &request(&good), None, &ctx).await.unwrap_err().code, ErrorCode::Unreachable);
 
     // Drops the connection in the middle.
     let (l, at) = listener().await;
@@ -392,7 +392,7 @@ async fn failures_are_told_apart() {
         let mut buf = [0; 2000];
         let _ = s.read(&mut buf).await;
     });
-    assert_eq!(print_document(at, &request(&good), &ctx).await.unwrap_err().code, ErrorCode::ConnectionLost);
+    assert_eq!(print_document(at, &request(&good), None, &ctx).await.unwrap_err().code, ErrorCode::ConnectionLost);
 
     // Bad files are noticed before the printer is bothered.
     let (l, at) = listener().await;
@@ -410,11 +410,11 @@ async fn failures_are_told_apart() {
         ("empty", b"", ErrorCode::UnsupportedFile),
     ] {
         let path = temp(name, data);
-        assert_eq!(print_document(at, &request(&path), &ctx).await.unwrap_err().code, want, "{name}");
-        assert_eq!(document_info(&path).await.unwrap_err().code, want, "{name}");
+        assert_eq!(print_document(at, &request(&path), None, &ctx).await.unwrap_err().code, want, "{name}");
+        assert_eq!(document_info(&path, None).await.unwrap_err().code, want, "{name}");
         std::fs::remove_file(path).unwrap();
     }
-    assert_eq!(document_info(Path::new("/nope/x.pdf")).await.unwrap_err().code, ErrorCode::FileAccess);
+    assert_eq!(document_info(Path::new("/nope/x.pdf"), None).await.unwrap_err().code, ErrorCode::FileAccess);
     assert!(!touched.load(std::sync::atomic::Ordering::SeqCst));
     std::fs::remove_file(good).unwrap();
 }
@@ -448,7 +448,7 @@ async fn little_is_printed_after_a_cancel() {
     let cancel = ctx.cancel.clone();
     let opts = PrintOptions { quality: PrintQuality::Fine, pages: vec![1; 8], ..options() };
     let request = PrintRequest { path: path.clone(), title: "t".into(), options: opts };
-    let job = tokio::spawn(async move { print_document(at, &request, &ctx).await });
+    let job = tokio::spawn(async move { print_document(at, &request, None, &ctx).await });
     tokio::time::sleep(Duration::from_millis(3500)).await;
     cancel.cancel();
     job.await.unwrap().unwrap_err();
@@ -471,7 +471,7 @@ async fn photos_follow_their_exif_orientation() {
     tagged.extend_from_slice(exif);
     tagged.extend_from_slice(&jpeg[2..]);
     let path = temp("exif.jpg", &tagged);
-    let image = image::load_from_memory(&render_preview(&path, 1, 100).await.unwrap()).unwrap().into_luma8();
+    let image = image::load_from_memory(&render_preview(&path, None, 1, 100).await.unwrap()).unwrap().into_luma8();
     assert_eq!(image.dimensions(), (50, 100));
     assert!(image.get_pixel(25, 20).0[0] < 20 && image.get_pixel(25, 80).0[0] > 235);
     std::fs::remove_file(path).unwrap();
@@ -485,7 +485,7 @@ async fn cmyk_photos_from_a_print_shop_can_be_opened() {
     jpeg_encoder::Encoder::new(&mut jpeg, 95).encode(&px, 64, 64, jpeg_encoder::ColorType::Cmyk).unwrap();
     for (name, data) in [("cmyk.jpg", jpeg)] {
         let path = temp(name, &data);
-        let image = image::load_from_memory(&render_preview(&path, 1, 64).await.unwrap()).unwrap().into_luma8();
+        let image = image::load_from_memory(&render_preview(&path, None, 1, 64).await.unwrap()).unwrap().into_luma8();
         assert!(image.get_pixel(10, 30).0[0] > 240 && image.get_pixel(50, 30).0[0] < 15, "{name}");
         std::fs::remove_file(path).unwrap();
     }
@@ -496,7 +496,7 @@ async fn transparent_png_is_paper() {
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(20, 20, image::Rgba([0, 0, 0, 0])).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let path = temp("clear.png", png.get_ref());
-    let image = image::load_from_memory(&render_preview(&path, 1, 64).await.unwrap()).unwrap().into_luma8();
+    let image = image::load_from_memory(&render_preview(&path, None, 1, 64).await.unwrap()).unwrap().into_luma8();
     assert!(image.pixels().all(|p| p.0[0] == 255));
     std::fs::remove_file(path).unwrap();
 }
@@ -515,9 +515,31 @@ async fn a_scan_saved_as_png_prints_at_its_real_size() {
     let request =
         PrintRequest { path: path.clone(), title: "t".into(), options: PrintOptions { fit: FitMode::Actual, ..options() } };
     let (ctx, _rx) = JobCtx::new();
-    print_document(at, &request, &ctx).await.unwrap();
+    print_document(at, &request, None, &ctx).await.unwrap();
     let pages = hbp::decode::pages(&sink.await.unwrap(), 604);
     let (l, t, r, b) = ink_box(&pages[0]).unwrap();
     assert!(close_to(r - l, 600.0) && close_to(b - t, 600.0), "{} x {}", r - l, b - t);
     std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn protected_pdfs_open_with_their_password_only() {
+    // Made with qpdf: user password "secret-123", AES-256 and, for old programs, RC4 128 bit.
+    for name in ["locked-aes256.pdf", "locked-rc4.pdf"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name);
+        for wrong in [None, Some(""), Some("Secret-123")] {
+            assert_eq!(document_info(&path, wrong).await.unwrap_err().code, ErrorCode::PasswordProtected, "{name} {wrong:?}");
+        }
+        let right = Some("secret-123");
+        assert_eq!(document_info(&path, right).await.unwrap().pages, 2, "{name}");
+        let image = image::load_from_memory(&render_preview(&path, right, 1, 200).await.unwrap()).unwrap().into_luma8();
+        assert!(image.pixels().any(|p| p.0[0] < 40), "{name}: empty page");
+
+        let (l, at) = listener().await;
+        let sink = receive_all(l);
+        let (ctx, _rx) = JobCtx::new();
+        let request = PrintRequest { path, title: "t".into(), options: options() };
+        print_document(at, &request, right, &ctx).await.unwrap();
+        assert_eq!(hbp::decode::pages(&sink.await.unwrap(), 604).len(), 2);
+    }
 }

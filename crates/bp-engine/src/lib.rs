@@ -193,11 +193,13 @@ impl Engine {
     // ------------------------------------------------------- documents ---
 
     /// Office files are converted first, which can take seconds; `cancel_document` stops it.
-    pub async fn document_info(&self, path: &Path) -> Result<DocumentInfo> {
+    /// A protected PDF fails with `PasswordProtected` until it is opened with its password, which
+    /// is then remembered for previews and printing as long as the app runs.
+    pub async fn document_info(&self, path: &Path, password: Option<&str>) -> Result<DocumentInfo> {
         // Loading a document means a print is coming: wake the machine while the user looks at
         // the preview, so that the wait is over by the time they press print.
         self.inner.prewake();
-        self.inner.documents.open(path).await
+        self.inner.documents.open(path, password).await
     }
 
     pub fn cancel_document(&self) {
@@ -205,7 +207,8 @@ impl Engine {
     }
 
     pub async fn document_preview(&self, path: &Path, page: u32, max_px: u32) -> Result<Vec<u8>> {
-        bp_print::render_preview(path, page, max_px.clamp(16, 4096)).await
+        let password = self.inner.documents.password(path);
+        bp_print::render_preview(path, password.as_deref(), page, max_px.clamp(16, 4096)).await
     }
 
     // ------------------------------------------------------------ jobs ---
@@ -242,6 +245,7 @@ impl Engine {
         let pages = self.inner.pages.get_all(&page_ids)?;
         Ok(jobs::spawn(&self.inner, JobKind::Print, String::new(), move |inner, job| async move {
             let title = "Scan".to_string();
+            let (pages, _fine) = inner.pages.for_printing(pages).await?;
             if let [page] = pages.as_slice() {
                 let request = PrintRequest { path: page.path.clone(), title, options };
                 return inner.print_file(&request, &job.ctx).await;
@@ -509,7 +513,7 @@ impl Inner {
     async fn print_file(self: &Arc<Self>, request: &PrintRequest, ctx: &JobCtx) -> Result<()> {
         let ip = self.ready_address(ctx).await?;
         let target = (ip, self.ports.raw).into();
-        let result = bp_print::print_document(target, request, ctx).await;
+        let result = bp_print::print_document(target, request, self.documents.password(&request.path).as_deref(), ctx).await;
         self.explain(ip, result).await
     }
 

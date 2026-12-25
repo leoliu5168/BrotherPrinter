@@ -33,7 +33,7 @@ async fn main() {
     let options = PrintOptions { paper: PaperSize::A4, quality, copies: 1, fit: FitMode::Fit, pages: vec![], darkness: 0 };
     let request = PrintRequest { path: args[1].clone().into(), title: "spool".into(), options };
     let started = std::time::Instant::now();
-    let result = bp_print::print_document(target, &request, &ctx).await;
+    let result = bp_print::print_document(target, &request, None, &ctx).await;
     let took = started.elapsed();
     if let Err(e) = result {
         println!("{e}");
@@ -42,6 +42,6 @@ async fn main() {
     let (bytes, _) = sink.await.unwrap();
     println!("{:?} {} KB {}", took, bytes / 1024, peak());
     if let Some(png) = args.get(4) {
-        std::fs::write(png, bp_print::render_preview(&request.path, 1, 1200).await.unwrap()).unwrap();
+        std::fs::write(png, bp_print::render_preview(&request.path, None, 1, 1200).await.unwrap()).unwrap();
     }
 }

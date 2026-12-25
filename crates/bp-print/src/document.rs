@@ -37,13 +37,13 @@ fn corrupt(detail: impl std::fmt::Display) -> AppError {
 }
 
 impl Document {
-    /// Decided by content, so a wrong extension does not matter.
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Decided by content, so a wrong extension does not matter. `password` is for protected PDFs.
+    pub fn open(path: &Path, password: Option<&str>) -> Result<Self> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let data = std::fs::read(path).map_err(|e| AppError::new(ErrorCode::FileAccess, format!("{name}: {e}")))?;
         let head = &data[..data.len().min(1024)];
         if head.windows(5).any(|w| w == b"%PDF-") {
-            let pdf = Pdf::new(data).map_err(|e| match e {
+            let pdf = Pdf::new_with_password(data, password.unwrap_or_default()).map_err(|e| match e {
                 LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
                     AppError::new(ErrorCode::PasswordProtected, e.to_string())
                 }

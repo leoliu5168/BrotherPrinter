@@ -26,8 +26,12 @@ pub async fn serve(mut socket: TcpStream, shared: Arc<Shared>) -> std::io::Resul
         match command.chars().next() {
             Some('S') => socket.write_all(&[0x80]).await?,
             Some('I') => {
-                let px = |mm: u32| mm * dpi * 10 / 254;
-                let text = format!("{dpi},{dpi},2,213,{},295,{},", px(213), px(295));
+                let (x, y) = match shared.get().optical {
+                    (0, 0) if dpi > 600 => return Ok(()),
+                    (0, 0) => (dpi, dpi),
+                    (x, y) => (dpi.min(x), dpi.min(y)),
+                };
+                let text = format!("{x},{y},2,213,{},295,{},", 213 * x * 10 / 254, 295 * y * 10 / 254);
                 socket.write_all(&(text.len() as u16).to_le_bytes()).await?;
                 socket.write_all(text.as_bytes()).await?;
             }

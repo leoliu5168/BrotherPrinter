@@ -15,12 +15,14 @@ pub struct Documents {
     next: AtomicU64,
     converted: Mutex<HashMap<Key, (PathBuf, Fidelity)>>,
     running: Mutex<Option<CancellationToken>>,
+    /// Of protected PDFs the user opened. In memory only, never written or logged.
+    passwords: Mutex<HashMap<PathBuf, String>>,
 }
 
 impl Documents {
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::remove_dir_all(&dir);
-        Self { dir, next: AtomicU64::new(0), converted: Mutex::default(), running: Mutex::default() }
+        Self { dir, next: AtomicU64::new(0), converted: Mutex::default(), running: Mutex::default(), passwords: Mutex::default() }
     }
 
     pub fn cancel(&self) {
@@ -30,18 +32,22 @@ impl Documents {
     }
 
     /// Opening another document cancels the one still being converted.
-    pub async fn open(&self, path: &Path) -> Result<DocumentInfo> {
+    pub async fn open(&self, path: &Path, password: Option<&str>) -> Result<DocumentInfo> {
         let cancel = CancellationToken::new();
         if let Some(old) = lock(&self.running).replace(cancel.clone()) {
             old.cancel();
         }
         tokio::select! {
-            result = self.load(path, &cancel) => result,
+            result = self.load(path, password, &cancel) => result,
             _ = cancel.cancelled() => Err(AppError::cancelled()),
         }
     }
 
-    async fn load(&self, path: &Path, cancel: &CancellationToken) -> Result<DocumentInfo> {
+    pub fn password(&self, path: &Path) -> Option<String> {
+        lock(&self.passwords).get(path).cloned()
+    }
+
+    async fn load(&self, path: &Path, password: Option<&str>, cancel: &CancellationToken) -> Result<DocumentInfo> {
         let meta = tokio::fs::metadata(path).await.map_err(|e| file_error(path, &e))?;
         let source = path.to_path_buf();
         let detected = blocking(move || Ok((bp_office::detect(&source), bp_office::detect_old(&source)))).await?;
@@ -52,7 +58,13 @@ impl Documents {
             (Err(e), _) => return Err(e),
         };
         if matches!(kind, DocumentKind::Pdf | DocumentKind::Image) {
-            return bp_print::document_info(path).await;
+            // Opened before in this session: no need to ask again.
+            let known = self.password(path);
+            let info = bp_print::document_info(path, password.or(known.as_deref())).await?;
+            if let Some(password) = password {
+                lock(&self.passwords).insert(path.to_path_buf(), password.to_string());
+            }
+            return Ok(info);
         }
 
         let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
@@ -66,7 +78,7 @@ impl Documents {
                 fresh
             }
         };
-        let info = bp_print::document_info(&pdf).await?;
+        let info = bp_print::document_info(&pdf, None).await?;
         Ok(DocumentInfo {
             source_path: path.to_path_buf(),
             title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
