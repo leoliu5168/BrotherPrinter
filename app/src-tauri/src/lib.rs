@@ -1,1 +1,166 @@
-pub fn run() {}
+//! The shell around the engine: window, commands, events. What the page may call is listed in
+//! `app/ui/src/lib/tauri.ts`; the work itself happens in `bp-engine`.
+mod commands;
+mod events;
+mod files;
+mod window;
+
+// Dialogs and the file manager on a computer, the phone's own screens on Android.
+#[cfg(desktop)]
+#[path = "desktop.rs"]
+mod system;
+#[cfg(mobile)]
+#[path = "mobile.rs"]
+mod system;
+
+use bp_engine::{Engine, EngineConfig};
+use bp_net::Ports;
+use files::Allowed;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_bp_device::{DeviceEvent, DeviceExt, WifiInfo};
+
+pub(crate) struct Shell {
+    pub engine: Engine,
+    pub allowed: Allowed,
+    pub cache: PathBuf,
+    /// Files that arrived before the page could take them. None once it can.
+    waiting: Mutex<Option<Vec<PathBuf>>>,
+    pub discovering: AtomicBool,
+    pub working: AtomicBool,
+}
+
+/// A poisoned lock only means some other task panicked; the data here is always whole.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shell {
+    pub fn page_ready(&self) -> bool {
+        lock(&self.waiting).is_none()
+    }
+
+    /// The phone's radio drops multicast to save power unless somebody listens for it. A job
+    /// listens too: it looks for the printer again when that has moved to a new address.
+    pub fn listen(&self, app: &AppHandle) {
+        let on = self.discovering.load(Ordering::Relaxed) || self.working.load(Ordering::Relaxed);
+        app.device().set_multicast(on);
+    }
+}
+
+pub(crate) trait ShellExt {
+    fn shell(&self) -> &Shell;
+}
+
+impl ShellExt for AppHandle {
+    fn shell(&self) -> &Shell {
+        self.state::<Shell>().inner()
+    }
+}
+
+/// Files the user handed over: dropped, shared, opened with the app, given on the command line.
+pub(crate) async fn open_files(app: &AppHandle, paths: Vec<PathBuf>) {
+    // Looking at a file on a sleeping network drive can take seconds.
+    let paths = tokio::task::spawn_blocking(|| files::only_files(paths)).await.unwrap_or_default();
+    if paths.is_empty() {
+        return;
+    }
+    let shell = app.shell();
+    shell.allowed.add(&paths);
+    let mut waiting = lock(&shell.waiting);
+    match waiting.as_mut() {
+        Some(list) => list.extend(paths),
+        None => events::open_files(app, &paths),
+    }
+}
+
+/// The page listens now: hand over what came in before.
+pub(crate) fn page_ready(app: &AppHandle) {
+    if let Some(paths) = lock(&app.shell().waiting).take().filter(|p| !p.is_empty()) {
+        events::open_files(app, &paths);
+    }
+}
+
+pub(crate) fn wifi_known(app: &AppHandle, wifi: WifiInfo) {
+    app.shell().engine.set_host_wifi(wifi.link, wifi.needs_permission);
+}
+
+/// The simulated printer cannot use the real ports: those below 1024 need root.
+fn ports() -> Ports {
+    match std::env::var_os("SWIFTPRINT_SIM") {
+        Some(v) if v == "1" => Ports { snmp: 16161, raw: 19100, scan: 15492, http: 18080 },
+        _ => Ports::default(),
+    }
+}
+
+fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let cache = app.path().app_cache_dir()?.join("work");
+    files::empty_exports(&cache);
+    let config = EngineConfig { cache_dir: cache.clone(), config_dir: app.path().app_config_dir()?, ports: ports() };
+    // The engine takes the runtime it is created in for its own tasks.
+    let (engine, events) = tauri::async_runtime::block_on(async { Engine::new(config) });
+    app.manage(Shell {
+        engine,
+        allowed: Allowed::new(&cache),
+        cache,
+        waiting: Mutex::new(Some(Vec::new())),
+        discovering: AtomicBool::new(false),
+        working: AtomicBool::new(false),
+    });
+    tauri::async_runtime::spawn(events::forward(app.clone(), events));
+
+    let handle = app.clone();
+    app.device().on_event(move |event| device_event(&handle, event));
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(wifi) = handle.device().wifi().await {
+            wifi_known(&handle, wifi);
+        }
+        let mut paths = handle.device().take_incoming().await.unwrap_or_default();
+        paths.extend(system::command_line_files());
+        open_files(&handle, paths).await;
+    });
+    window::create(app)?;
+    Ok(())
+}
+
+fn device_event(app: &AppHandle, event: DeviceEvent) {
+    match event {
+        DeviceEvent::WifiChanged(wifi) => {
+            wifi_known(app, wifi);
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // Sends the network event by itself.
+                app.shell().engine.network_info().await;
+                app.shell().engine.refresh_status();
+            });
+        }
+        DeviceEvent::Incoming(paths) => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { open_files(&app, paths).await });
+        }
+        DeviceEvent::Visible(visible) => window::visible(app, visible),
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    #[cfg(desktop)]
+    log_to_stderr();
+    system::plugins(tauri::Builder::default())
+        .plugin(tauri_plugin_bp_device::init())
+        .invoke_handler(commands::all())
+        .on_window_event(window::on_event)
+        .setup(|app| start(app.handle()))
+        .run(tauri::generate_context!())
+        .expect("the window could not be opened");
+}
+
+/// `SWIFTPRINT_LOG=debug`. Never holds document contents or passwords; see docs/ARCHITECTURE.md.
+#[cfg(desktop)]
+fn log_to_stderr() {
+    let level = std::env::var("SWIFTPRINT_LOG").ok().and_then(|v| v.parse().ok()).unwrap_or(tracing::Level::WARN);
+    let _ = tracing_subscriber::fmt().with_max_level(level).with_writer(std::io::stderr).try_init();
+}
