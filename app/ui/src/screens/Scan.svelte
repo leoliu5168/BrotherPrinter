@@ -1,12 +1,13 @@
 <script lang="ts">
   import Dialog from '../components/Dialog.svelte';
   import Icon from '../components/Icon.svelte';
-  import Machine from '../components/Machine.svelte';
+  import Dock from '../components/Dock.svelte';
+  import Glass from '../components/Glass.svelte';
   import Picture from '../components/Picture.svelte';
   import Segments from '../components/Segments.svelte';
   import { SCAN_MAX, SCAN_REMIND } from '../lib/batches';
   import { dpiCopy, exportCopy, fileSize, MAX_PNG_DPI, MAX_TEXT_DPI, paperCopy, phaseCopy, scanColorCopy, statusCopy, waitCopy } from '../lib/copy';
-  import { activityOf, describe } from '../lib/machine';
+  import { describe } from '../lib/machine';
   import { app, defaultOptions, isFinal } from '../lib/store.svelte';
   import type { SaveFormat, PaperSize, ScanColor, ScannedPage } from '../lib/types';
 
@@ -103,7 +104,7 @@
   <section class="stage scroll">
     {#if pages.length === 0}
       <div class="intro">
-        <div class="art"><Machine activity={activityOf(app.status, app.shown)} text={app.status?.panelText} label={describe(app.status)} /></div>
+        <div class="art"><Glass running={running && job?.phase === 'scanning'} progress={job?.phase === 'scanning' ? job.progress : null} label={describe(app.status)} /></div>
         <div class="say" aria-live="polite">
           {#if running && job}
             <h1>{phaseCopy[job.phase]}{#if job.progress != null && job.phase === 'scanning'}<span class="num">&nbsp;{Math.round(job.progress * 100)}%</span>{/if}</h1>
@@ -113,7 +114,7 @@
             <p class="muted">{statusCopy(app.status).hint}</p>
           {:else}
             <h1>把原稿放上玻璃</h1>
-            <p class="muted">要掃描的那一面朝下，對齊左上角。多頁文件可以一頁一頁加進來。</p>
+            <p class="muted">要掃的那面朝下，對齊左上角</p>
           {/if}
         </div>
       </div>
@@ -145,40 +146,53 @@
     {/if}
   </section>
 
-  <aside class="scroll">
-    <Segments label="內容" options={Object.entries(scanColorCopy).map(([value, c]) => ({ value: value as ScanColor, ...c }))} bind:value={color} />
-    <div>
-      <label class="cap" for="dpi">解析度</label>
-      <select id="dpi" class="select num" bind:value={dpi}>
-        {#each dpis as d (d.dpi)}<option value={d.dpi}>{d.dpi} dpi　{d.title}</option>{/each}
-      </select>
-      <p class="small muted">{dpis.find((d) => d.dpi === dpi)?.hint}</p>
-    </div>
-    <div class="size">
-      <label for="scan-paper">原稿大小</label>
-      <select id="scan-paper" class="select" bind:value={paper}>
-        {#each Object.entries(paperCopy).filter(([v]) => v !== 'legal') as [value, text] (value)}<option {value}>{text}</option>{/each}
-      </select>
-    </div>
-
-    <div class="foot">
+  <Dock
+    chips={[
+      { id: 'color', name: '內容', value: scanColorCopy[color].title },
+      { id: 'dpi', name: '解析度', value: `${dpi} dpi` },
+      { id: 'paper', name: '原稿大小', value: paperCopy[paper] },
+    ]}
+  >
+    {#snippet setting(id)}
+      {#if id === 'color'}
+        <Segments label="內容" options={Object.entries(scanColorCopy).map(([value, c]) => ({ value: value as ScanColor, ...c }))} bind:value={color} />
+      {:else if id === 'dpi'}
+        <fieldset class="pick">
+          <legend>解析度</legend>
+          {#each dpis as d (d.dpi)}
+            <label class={{ on: d.dpi === dpi }}>
+              <input class="sr-only" type="radio" name="dpi" value={d.dpi} checked={d.dpi === dpi} onchange={() => (dpi = d.dpi)} />
+              <b class="num">{d.dpi}</b><span><strong>{d.title}</strong><small>{d.hint}</small></span>
+            </label>
+          {/each}
+          <p class="small muted">{dpis.find((d) => d.dpi === dpi)?.title}：{dpis.find((d) => d.dpi === dpi)?.hint}</p>
+        </fieldset>
+      {:else}
+        <Segments label="原稿大小" options={Object.entries(paperCopy).filter(([v]) => v !== 'legal').map(([value, title]) => ({ value: value as PaperSize, title }))} bind:value={paper} />
+      {/if}
+    {/snippet}
+    {#snippet above()}
+      {#if pages.length}
+        <div class="keep">
+          <Segments label="存成" options={formats.map(([value, title]) => ({ value: value as SaveFormat, title }))} bind:value={format} />
+          <p class="small muted">
+            {#if format === 'png'}不失真，檔案很大{:else}約 {fileSize(size)}{app.android && tooLarge ? '，分享時會自動縮小' : ''}{/if}
+          </p>
+          <div class="pair">
+            <button class="btn btn-go btn-big" data-act="save-scan" disabled={!!working} onclick={save}><Icon name="save" />{working === 'save' ? '存檔中' : `儲存 ${pages.length} 頁`}</button>
+            {#if app.android}<button class="btn btn-line btn-big" aria-label="分享" disabled={!!working} onclick={share}><Icon name="share" /></button>{/if}
+            <button class="btn btn-line btn-big" aria-label="直接列印" onclick={print}><Icon name="print" /></button>
+            <button class="btn btn-line btn-big" aria-label="清空 {pages.length} 頁" data-act="clear-pages" disabled={!!working} onclick={clear}><Icon name="trash" /></button>
+          </div>
+        </div>
+      {/if}
+    {/snippet}
+    {#snippet start()}
       <button class="btn {pages.length ? 'btn-line' : 'btn-go'} btn-big btn-wide" data-act="start-scan" disabled={running} onclick={scan}>
         <Icon name="scan" />{running ? '掃描中' : pages.length ? '再掃一頁' : '開始掃描'}
       </button>
-      {#if pages.length}
-        <Segments label="存成" options={formats.map(([value, title]) => ({ value: value as SaveFormat, title }))} bind:value={format} />
-        <p class="small muted">
-          {#if format === 'png'}不失真，檔案很大{:else}約 {fileSize(size)}{app.android && tooLarge ? '，分享時會自動縮小' : ''}{/if}
-        </p>
-        <div class="pair">
-          <button class="btn btn-go btn-big" data-act="save-scan" disabled={!!working} onclick={save}><Icon name="save" />{working === 'save' ? '存檔中' : `儲存 ${pages.length} 頁`}</button>
-          {#if app.android}<button class="btn btn-line btn-big" aria-label="分享" disabled={!!working} onclick={share}><Icon name="share" /></button>{/if}
-          <button class="btn btn-line btn-big" aria-label="直接列印" onclick={print}><Icon name="print" /></button>
-        </div>
-        <button class="btn btn-line btn-wide" data-act="clear-pages" disabled={!!working} onclick={clear}><Icon name="trash" size={20} />清空 {pages.length} 頁</button>
-      {/if}
-    </div>
-  </aside>
+    {/snippet}
+  </Dock>
 </div>
 
 {#if ask}
@@ -207,10 +221,10 @@
   .split {
     height: 100%;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 328px;
+    grid-template-columns: minmax(0, 1fr) 344px;
+    background: radial-gradient(closest-side, var(--scan-soft), transparent) 8% 40% / 70% 80% no-repeat var(--ground);
   }
   .stage {
-    background: var(--ground);
     min-height: 0;
   }
   .intro {
@@ -219,11 +233,11 @@
     align-content: center;
     justify-items: center;
     gap: var(--s5);
-    padding: var(--s6) var(--gutter);
+    padding: var(--s5) var(--gutter);
     text-align: center;
   }
   .art {
-    width: min(100%, 460px, 66vh);
+    width: min(100%, 380px, 52vh);
   }
   .say {
     max-width: 30em;
@@ -235,6 +249,55 @@
   }
   .bad {
     color: var(--red-text);
+  }
+  .pick {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+  legend {
+    margin-bottom: 6px;
+    font-weight: 600;
+    font-size: var(--t-sm);
+  }
+  .pick label {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    min-height: 54px;
+    padding: 6px var(--s3);
+    border-radius: var(--r-md);
+    background: var(--sunk);
+    cursor: pointer;
+    transition: transform var(--mid) var(--ease);
+  }
+  .pick label:active {
+    transform: scale(0.98);
+  }
+  .pick label.on {
+    background: var(--go-soft);
+    box-shadow: inset 0 0 0 2px var(--go);
+  }
+  .pick label:has(:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .pick b {
+    width: 44px;
+    text-align: center;
+    font-size: var(--t-lg);
+  }
+  .pick span {
+    display: grid;
+    line-height: 1.35;
+  }
+  .pick small {
+    color: var(--ink-2);
+    font-size: var(--t-sm);
+  }
+  .keep {
+    display: grid;
+    gap: var(--s2);
   }
   .tray {
     display: grid;
@@ -279,40 +342,6 @@
     min-width: 20px;
     text-align: center;
   }
-  aside {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s5);
-    padding: var(--s5) var(--s5) 0;
-  }
-  .cap {
-    display: block;
-    margin-bottom: 6px;
-    font-weight: 600;
-    font-size: var(--t-sm);
-  }
-  .cap ~ p {
-    margin-top: 6px;
-  }
-  .size {
-    display: flex;
-    align-items: center;
-    gap: var(--s4);
-  }
-  .size label {
-    flex: none;
-    font-weight: 600;
-    font-size: var(--t-sm);
-  }
-  .foot {
-    position: sticky;
-    bottom: 0;
-    margin-top: auto;
-    display: grid;
-    gap: var(--s3);
-    padding: var(--s4) 0 var(--s5);
-    background: var(--body);
-  }
   .pair {
     display: flex;
     gap: var(--s2);
@@ -324,16 +353,42 @@
     width: 56px;
     padding: 0;
   }
+  .pick p {
+    display: none;
+  }
+  /* At the side of a wide window the numbers are enough. */
+  @media (min-width: 720px) {
+    .pick {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+    .pick label {
+      justify-content: center;
+      min-height: 46px;
+      padding: 0;
+    }
+    .pick span {
+      display: none;
+    }
+    .pick p {
+      display: block;
+      grid-column: 1 / -1;
+    }
+  }
   @media (max-width: 719.98px) {
     .split {
       grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+      background-position: 50% 10%;
+      background-size: 160% 80%;
     }
     .intro {
       padding: var(--s4) var(--gutter);
-      gap: var(--s3);
+      gap: var(--s4);
     }
     .art {
-      width: min(66%, 24vh * 1.4);
+      width: min(74%, 38vh);
+    }
+    .say {
+      min-height: 84px;
     }
     .tray {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -342,19 +397,6 @@
     }
     .tools .icon-btn {
       width: 34px;
-    }
-    aside {
-      max-height: 60vh;
-      padding: var(--s4) var(--gutter) 0;
-      gap: var(--s3);
-      box-shadow: 0 -1px 0 var(--line);
-    }
-    .has aside > :global(:not(.foot)) {
-      display: none;
-    }
-    .foot {
-      padding: var(--s3) 0 var(--s4);
-      gap: var(--s2);
     }
   }
 </style>

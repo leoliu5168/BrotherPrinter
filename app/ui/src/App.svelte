@@ -62,7 +62,8 @@
 
 <div class="frame" style:height={app.held ? `${app.held}px` : undefined}>
   {#if app.started}
-    <nav aria-label="主要功能">
+    <nav aria-label="主要功能" style:--n={items.length}>
+      <span class="pill" aria-hidden="true" style:transform="translateX({Math.max(0, items.findIndex((i) => i.id === app.screen)) * 100}%)"></span>
       {#each items as item (item.id)}
         <button class={{ on: app.screen === item.id && !app.choosing }} aria-current={app.screen === item.id ? 'page' : undefined} data-nav={item.id} onclick={() => app.go(item.id)}>
           <Icon name={item.icon} /><span>{item.name}</span>
@@ -141,10 +142,24 @@
       color: var(--panel-ink);
     }
   }
+  nav button.on :global(svg) {
+    animation: hop 320ms var(--spring);
+  }
+  @keyframes hop {
+    from {
+      transform: scale(0.78);
+    }
+  }
+  .pill {
+    display: none;
+  }
   main {
     min-height: 0;
     min-width: 0;
     position: relative;
+  }
+  main > :global(*) {
+    animation: arrive 240ms var(--ease);
   }
   .failed {
     grid-column: 1 / 3;
@@ -187,11 +202,27 @@
       grid-row: auto;
       flex-direction: row;
       gap: 0;
-      padding: 4px 4px calc(4px + var(--safe-b));
+      position: relative;
+      padding: 6px 6px calc(6px + var(--safe-b));
+    }
+    .pill {
+      display: block;
+      position: absolute;
+      left: 6px;
+      top: 6px;
+      width: calc((100% - 12px) / var(--n));
+      height: 54px;
+      border-radius: 18px;
+      background: var(--panel-raised);
+      transition: transform 300ms var(--ease);
+    }
+    nav button.on {
+      background: none;
     }
     nav button {
+      position: relative;
       flex: 1 1 0;
-      min-height: 52px;
+      min-height: 54px;
       min-width: 0;
       gap: 3px;
       font-size: 12px;

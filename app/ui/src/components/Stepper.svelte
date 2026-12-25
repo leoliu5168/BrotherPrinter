@@ -27,8 +27,7 @@
     display: flex;
     align-items: center;
     border-radius: var(--r-md);
-    background: var(--field);
-    box-shadow: inset 0 0 0 1px var(--line-strong);
+    background: var(--sunk);
   }
   input {
     flex: 1;

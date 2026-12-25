@@ -78,9 +78,10 @@ async function tour(size, theme) {
     await a.page.waitForSelector('.paper img');
     await look(a, `${tag}-print-ready`);
     if (size === 'phone') {
-      await a.page.click('.summary');
+      await a.page.click('[data-chip=pages]');
       await look(a, `${tag}-print-sheet`);
-      await a.page.click('.sheet [aria-label=關閉]');
+      await a.page.click('[data-act=sheet-done]');
+      if (await a.page.isVisible('[data-sheet]')) problems.push('phone: the sheet stays');
     }
     await a.page.click('[data-act=start-print]:visible');
     await a.page.waitForSelector('.pct');
@@ -104,21 +105,21 @@ async function tour(size, theme) {
     const a = await say('scenario=ready');
     await nav(a.page, 'scan');
     await look(a, `${tag}-scan-empty`);
-    await a.page.click('[data-act=start-scan]');
+    await a.page.click('[data-act=start-scan] >> visible=true');
     await a.page.waitForSelector('.pct');
     await look(a, `${tag}-scan-running`);
     await a.page.waitForSelector('.page img');
-    await a.page.click('[data-act=start-scan]');
+    await a.page.click('[data-act=start-scan] >> visible=true');
     await a.page.waitForFunction(() => document.querySelectorAll('.page img').length === 2);
     await a.page.click('[aria-label=順時針旋轉]');
     await a.page.waitForTimeout(300);
     await look(a, `${tag}-scan-pages`);
-    await a.page.click('[data-act=clear-pages]');
+    await a.page.click('[data-act=clear-pages] >> visible=true');
     await a.page.waitForSelector('[data-act=save-clear]');
     await look(a, `${tag}-scan-clear`);
     await a.page.keyboard.press('Escape');
     await a.page.waitForTimeout(500);
-    await a.page.click('[data-act=save-scan]');
+    await a.page.click('[data-act=save-scan] >> visible=true');
     await a.page.waitForSelector('.notice');
     await look(a, `${tag}-scan-saved`);
     await a.close();
@@ -128,7 +129,7 @@ async function tour(size, theme) {
     await look(a, `${tag}-home-sleep`);
     await nav(a.page, 'copy');
     await look(a, `${tag}-copy`);
-    await a.page.click('[data-act=start-copy]');
+    await a.page.click('[data-act=start-copy] >> visible=true');
     await a.page.waitForTimeout(700);
     await look(a, `${tag}-copy-waking`);
     await a.close();
@@ -141,7 +142,7 @@ async function tour(size, theme) {
     await a.page.waitForFunction(() => document.querySelector('#checks strong')?.textContent.includes('個問題'));
     await look(a, `${tag}-check-bad`);
     await nav(a.page, 'copy');
-    await a.page.click('[data-act=start-copy]');
+    await a.page.click('[data-act=start-copy] >> visible=true');
     await a.page.waitForSelector('.dot.failed');
     await look(a, `${tag}-job-failed`);
     await a.close();
@@ -177,7 +178,7 @@ async function tour(size, theme) {
     await c.page.click('[data-act=pick]');
     await c.page.fill('[aria-label="PDF 密碼"]', 'wrong');
     await look(c, `${tag}-print-locked`);
-    await c.page.click('[data-act=unlock]');
+    await c.page.click('[data-act=unlock] >> visible=true');
     await c.page.waitForSelector('dialog [role=alert]');
     await look(c, `${tag}-print-wrong`);
     await c.page.fill('[aria-label="PDF 密碼"]', '1234');
@@ -185,10 +186,11 @@ async function tour(size, theme) {
     await c.page.waitForSelector('.paper img');
     if (await c.page.isVisible('dialog')) problems.push(`${size}: the password window stays`);
     // More paper than the tray holds: portions.
-    if (size === 'phone') await c.page.click('.summary');
-    const panel = size === 'phone' ? '.sheet' : 'aside';
+    if (size === 'phone') await c.page.click('[data-chip=copies]');
+    const panel = size === 'phone' ? '[data-sheet]' : 'aside';
     for (let i = 0; i < 9; i++) await c.page.click(`${panel} [aria-label="增加份數"]`);
-    await c.page.click(`${panel} [data-act=start-print]`);
+    if (size === 'phone') await c.page.click('[data-act=sheet-done]');
+    await c.page.click('[data-act=start-print] >> visible=true');
     await c.page.waitForSelector('[data-act=portions]');
     await look(c, `${tag}-print-large`);
     await c.page.click('[data-act=portions]');
@@ -198,10 +200,14 @@ async function tour(size, theme) {
     await c.page.waitForSelector('[data-act=pick]');
     if (await c.page.isVisible('[data-act=next-portion]')) problems.push(`${size}: portions left after clearing`);
     await nav(c.page, 'scan');
-    await c.page.selectOption('#dpi', '600');
+    if (size === 'phone') await c.page.click('[data-chip=dpi]');
+    await c.page.click(`${panel} .pick label:has(input[value="600"])`);
     await look(c, `${tag}-scan-600`);
-    await c.page.click('text=黑白文字');
-    if ((await c.page.inputValue('#dpi')) !== '600') problems.push(`${size}: text mode above 600 dpi`);
+    if (!(await c.page.isChecked(`${panel} .pick input[value="600"]`))) problems.push(`${size}: the resolution was not taken`);
+    if (size === 'phone') {
+      await c.page.click('[data-act=sheet-done]');
+      if (!(await c.page.isVisible('text=600 dpi'))) problems.push('phone: the chip does not say the resolution');
+    }
     await c.close();
     if (size === 'pc') {
       const b = await say('scenario=driverMissing');

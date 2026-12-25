@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
-  import Machine from '../components/Machine.svelte';
+  import Dock from '../components/Dock.svelte';
+  import Glass from '../components/Glass.svelte';
   import Segments from '../components/Segments.svelte';
   import Slider from '../components/Slider.svelte';
   import Stepper from '../components/Stepper.svelte';
@@ -21,7 +22,8 @@
   const blocked = $derived(app.status?.alerts.some((a) => a.severity === 'error') || app.status?.state === 'offline');
   const seconds = $derived(job ? (app.now - job.since) / 1000 : 0);
 
-  async function start() {
+  const tone = (v: number) => (v === 0 ? '標準' : v > 0 ? `加深 ${v}` : `調淡 ${-v}`);
+  async function begin() {
     sending = true;
     await app.run(app.api.startCopy({ copies, paper: 'a4', quality, darkness, zoomPercent }));
     sending = false;
@@ -30,7 +32,7 @@
 
 <div class="split">
   <section class="stage">
-    <div class="art"><Machine {activity} text={app.status?.panelText} label={describe(app.status)} /></div>
+    <div class="art"><Glass running={activity === 'scanning'} progress={job?.phase === 'scanning' ? job.progress : null} label={describe(app.status)} /></div>
     <div class="say" aria-live="polite">
       {#if running && job}
         <h1>{phaseCopy[job.phase]}</h1>
@@ -40,40 +42,50 @@
         <p class="muted">{statusCopy(app.status).hint}</p>
       {:else}
         <h1>把原稿放上玻璃</h1>
-        <p class="muted">要印的那一面朝下，對齊玻璃左上角的箭頭，再蓋上上蓋。</p>
+        <p class="muted">要印的那面朝下，對齊左上角</p>
       {/if}
     </div>
   </section>
-  <aside class="scroll">
-    <Stepper label="份數" bind:value={copies} />
-    <Slider label="濃淡" min={-50} max={50} step={5} bind:value={darkness} text={(v) => (v === 0 ? '標準' : v > 0 ? `深 ${v}` : `淡 ${-v}`)} />
-    <Slider label="縮放" min={50} max={200} step={5} bind:value={zoomPercent} text={(v) => (v === 100 ? '原尺寸' : `${v}%`)} />
-    <Segments label="品質" options={Object.entries(qualityCopy).map(([value, c]) => ({ value: value as PrintQuality, ...c }))} bind:value={quality} />
-    <div class="foot">
-      <button class="btn btn-go btn-big btn-wide" data-act="start-copy" disabled={sending} onclick={start}>
+  <Dock
+    chips={[
+      { id: 'copies', name: '份數', value: `${copies} 份` },
+      { id: 'zoom', name: '縮放', value: zoomPercent === 100 ? '原尺寸' : `${zoomPercent}%` },
+      { id: 'tone', name: '濃淡', value: darkness ? tone(darkness) : '濃淡標準' },
+      { id: 'quality', name: '品質', value: qualityCopy[quality].title },
+    ]}
+  >
+    {#snippet setting(id)}
+      {#if id === 'copies'}<Stepper label="份數" bind:value={copies} />
+      {:else if id === 'zoom'}<Slider label="縮放" min={50} max={200} step={5} bind:value={zoomPercent} text={(v) => (v === 100 ? '原尺寸' : `${v}%`)} />
+      {:else if id === 'tone'}<Slider label="濃淡" min={-50} max={50} step={5} bind:value={darkness} text={tone} />
+      {:else}<Segments label="品質" options={Object.entries(qualityCopy).map(([value, c]) => ({ value: value as PrintQuality, ...c }))} bind:value={quality} />{/if}
+    {/snippet}
+    {#snippet start()}
+      <button class="btn btn-go btn-big btn-wide" data-act="start-copy" disabled={sending} onclick={begin}>
         <Icon name="copy" />{running ? '再影印一次' : '開始影印'}{copies > 1 ? ` ${copies} 份` : ''}
       </button>
-    </div>
-  </aside>
+    {/snippet}
+  </Dock>
 </div>
 
 <style>
   .split {
     height: 100%;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 328px;
+    grid-template-columns: minmax(0, 1fr) 344px;
+    background: radial-gradient(closest-side, var(--copy-soft), transparent) 8% 40% / 70% 80% no-repeat var(--ground);
   }
   .stage {
     display: grid;
     align-content: center;
     justify-items: center;
     gap: var(--s5);
-    padding: var(--s6) var(--gutter);
-    background: var(--ground);
+    min-height: 0;
+    padding: var(--s5) var(--gutter);
     text-align: center;
   }
   .art {
-    width: min(100%, 460px, 66vh);
+    width: min(100%, 380px, 52vh);
   }
   .say {
     max-width: 30em;
@@ -86,39 +98,21 @@
   .bad {
     color: var(--red-text);
   }
-  aside {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s5);
-    padding: var(--s5) var(--s5) 0;
-  }
-  .foot {
-    position: sticky;
-    bottom: 0;
-    margin-top: auto;
-    padding: var(--s4) 0 var(--s5);
-    background: var(--body);
-  }
   @media (max-width: 719.98px) {
     .split {
-      grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+      grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+      background-position: 50% 10%;
+      background-size: 160% 80%;
     }
     .stage {
       padding: var(--s4) var(--gutter);
-      gap: var(--s3);
-    }
-    .art {
-      width: min(66%, 24vh * 1.4);
-    }
-    .say {
-      min-height: 86px;
-    }
-    aside {
-      padding: var(--s4) var(--gutter) 0;
       gap: var(--s4);
     }
-    .foot {
-      padding: var(--s3) 0 var(--s4);
+    .art {
+      width: min(74%, 38vh);
+    }
+    .say {
+      min-height: 84px;
     }
   }
 </style>

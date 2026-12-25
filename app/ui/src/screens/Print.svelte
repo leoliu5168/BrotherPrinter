@@ -1,7 +1,8 @@
 <script lang="ts">
   import Dialog from '../components/Dialog.svelte';
+  import Dock from '../components/Dock.svelte';
   import Icon from '../components/Icon.svelte';
-  import Machine from '../components/Machine.svelte';
+  import Papers from '../components/Papers.svelte';
   import Picture from '../components/Picture.svelte';
   import Segments from '../components/Segments.svelte';
   import Slider from '../components/Slider.svelte';
@@ -19,7 +20,7 @@
   let range = $state('');
   let some = $state(false);
   let sending = $state(false);
-  let sheet = $state(false);
+  let open = $state('');
   let shape = $state({ width: 210, height: 297 });
 
   const picked = $derived(some && info ? parsePages(range, info.pages) : { pages: [], bad: [], clipped: false });
@@ -60,7 +61,7 @@
       }
     }
     sending = false;
-    if (sent) sheet = false;
+    if (sent) open = '';
     return sent;
   }
   function start(wanted: Wanted) {
@@ -99,14 +100,24 @@
     app.unlock(doc, password);
     password = '';
   }
+  const darkness = (v: number) => (v === 0 ? '標準' : v > 0 ? `加深 ${v}` : `調淡 ${-v}`);
+  const chips = $derived([
+    { id: 'copies', name: '份數', value: `${o.copies} 份` },
+    ...(info && info.pages > 1 ? [{ id: 'pages', name: '頁面', value: some && picked.pages.length ? `第 ${formatPages(picked.pages)} 頁` : '全部頁面' }] : []),
+    { id: 'paper', name: '紙張', value: paperCopy[o.paper] },
+    { id: 'quality', name: '品質', value: qualityCopy[o.quality].title },
+    { id: 'fit', name: '縮放', value: fitCopy[o.fit].title },
+    { id: 'tone', name: '濃淡', value: o.darkness ? darkness(o.darkness) : '濃淡標準' },
+  ]);
   const next = $derived(app.batch?.left[0]);
   const nth = $derived(app.batch ? app.batch.total - app.batch.left.length : 0);
   const busy = $derived(app.shown && !isFinal(app.shown) && app.shown.kind === 'print');
 </script>
 
-{#snippet specs()}
-  <Stepper label="份數" bind:value={app.options.copies} />
-  {#if info && info.pages > 1}
+{#snippet setting(id: string)}
+  {#if id === 'copies'}
+    <Stepper label="份數" bind:value={app.options.copies} />
+  {:else if id === 'pages' && info}
     <div>
       <Segments label="頁面" options={[{ value: 0, title: `全部 ${info.pages} 頁` }, { value: 1, title: '自訂' }]} bind:value={() => (some ? 1 : 0), (v) => (some = v === 1)} />
       {#if some}
@@ -118,21 +129,20 @@
         </p>
       {/if}
     </div>
-  {/if}
-  <Segments label="品質" options={Object.entries(qualityCopy).map(([value, c]) => ({ value: value as keyof typeof qualityCopy, ...c }))} bind:value={app.options.quality} />
-  <div>
-    <label class="cap" for="paper">紙張</label>
-    <select id="paper" class="select" bind:value={app.options.paper}>
-      {#each Object.entries(paperCopy) as [value, name] (value)}<option {value}>{name}</option>{/each}
-    </select>
-  </div>
-  <details>
-    <summary>進階</summary>
-    <div class="more">
-      <Segments label="縮放" options={Object.entries(fitCopy).map(([value, c]) => ({ value: value as keyof typeof fitCopy, ...c }))} bind:value={app.options.fit} />
-      <Slider label="濃淡" min={-50} max={50} step={5} bind:value={app.options.darkness} text={(v) => (v === 0 ? '標準' : v > 0 ? `深 ${v}` : `淡 ${-v}`)} />
+  {:else if id === 'quality'}
+    <Segments label="品質" options={Object.entries(qualityCopy).map(([value, c]) => ({ value: value as keyof typeof qualityCopy, ...c }))} bind:value={app.options.quality} />
+  {:else if id === 'paper'}
+    <div>
+      <label class="cap" for="paper">紙張</label>
+      <select id="paper" class="select" bind:value={app.options.paper}>
+        {#each Object.entries(paperCopy) as [value, name] (value)}<option {value}>{name}</option>{/each}
+      </select>
     </div>
-  </details>
+  {:else if id === 'fit'}
+    <Segments label="縮放" options={Object.entries(fitCopy).map(([value, c]) => ({ value: value as keyof typeof fitCopy, ...c }))} bind:value={app.options.fit} />
+  {:else if id === 'tone'}
+    <Slider label="濃淡" min={-50} max={50} step={5} bind:value={app.options.darkness} text={darkness} />
+  {/if}
 {/snippet}
 
 {#snippet go()}
@@ -158,7 +168,7 @@
 
 {#if !doc}
   <div class="empty">
-    <div class="art"><Machine label="印表機插圖" text="Ready" /></div>
+    <div class="art"><Papers /></div>
     <h1>要印什麼？</h1>
     <p class="muted">PDF、Word、PowerPoint、Excel、照片或文字檔。{app.android ? '也可以從其他 App 按「分享」到這裡。' : '把檔案拖進視窗也可以。'}</p>
     <button class="btn btn-go btn-big" data-act="pick" onclick={() => app.pick()}><Icon name="file" />選擇檔案</button>
@@ -221,23 +231,8 @@
       {/if}
     </section>
 
-    <aside class="scroll desk-only">{@render specs()}<div class="foot">{@render go()}</div></aside>
-    <div class="dock phone-only">
-      <button class="summary" aria-expanded={sheet} onclick={() => (sheet = true)}>
-        <span><strong>{o.copies} 份　{paperCopy[o.paper]}</strong><small>{qualityCopy[o.quality].title}　{some && picked.pages.length ? `第 ${formatPages(picked.pages)} 頁` : '全部頁面'}</small></span>
-        <b>修改</b>
-      </button>
-      {@render go()}
-    </div>
+    <Dock {chips} {setting} start={go} bind:open />
   </div>
-  {#if sheet}
-    <button class="veil fade phone-only" aria-label="關閉設定" onclick={() => (sheet = false)}></button>
-    <div class="sheet phone-only" role="dialog" aria-label="列印設定">
-      <div class="grip"><h2>列印設定</h2><button class="icon-btn" aria-label="關閉" onclick={() => (sheet = false)}><Icon name="close" /></button></div>
-      <div class="scroll specs">{@render specs()}</div>
-      <div class="foot">{@render go()}</div>
-    </div>
-  {/if}
 {/if}
 
 {#if doc?.asking}
@@ -282,11 +277,10 @@
     gap: var(--s3);
     padding: var(--s6) var(--gutter);
     text-align: center;
-    background: var(--ground);
+    background: radial-gradient(closest-side, var(--print-soft), transparent) 50% 32% / min(140%, 760px) 64% no-repeat var(--ground);
   }
   .art {
-    width: min(320px, 70vw, 44vh);
-    margin-bottom: var(--s3);
+    margin-bottom: var(--s5);
   }
   .empty p {
     max-width: 30em;
@@ -298,8 +292,11 @@
   .work {
     height: 100%;
     display: grid;
-    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 328px;
-    background: var(--ground);
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 344px;
+    background: radial-gradient(closest-side, var(--print-soft), transparent) 8% 45% / 70% 80% no-repeat var(--ground);
+  }
+  .work > :global(.panel) {
+    grid-area: 1 / 2 / 3 / 3;
   }
   header {
     display: flex;
@@ -485,23 +482,6 @@
       transform: translateY(6px) scale(0.97);
     }
   }
-  aside {
-    grid-area: 1 / 2 / 3 / 3;
-    display: flex;
-    flex-direction: column;
-    gap: var(--s5);
-    padding: var(--s5) var(--s5) 0;
-    background: var(--body);
-  }
-  .foot {
-    position: sticky;
-    bottom: 0;
-    margin-top: auto;
-    display: grid;
-    gap: var(--s2);
-    padding: var(--s4) 0 var(--s5);
-    background: var(--body);
-  }
   .cap {
     display: block;
     margin-bottom: 6px;
@@ -517,31 +497,14 @@
   .err {
     color: var(--red-text);
   }
-  summary {
-    min-height: var(--tap);
-    display: flex;
-    align-items: center;
-    font-weight: 600;
-    color: var(--go-text);
-    cursor: pointer;
-  }
-  .more {
-    display: grid;
-    gap: var(--s4);
-    padding-top: var(--s1);
-  }
-  .phone-only {
-    display: none;
-  }
   @media (max-width: 719.98px) {
-    .desk-only {
-      display: none;
-    }
     .work {
       grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+      background-position: 50% 30%;
+      background-size: 170% 80%;
     }
     header {
-      padding: var(--s2) var(--s3);
+      padding: var(--s3) var(--s3) var(--s2);
     }
     .add {
       font-size: 0;
@@ -551,78 +514,10 @@
     }
     .clear {
       gap: 4px;
-      padding: 0 var(--s2);
+      padding: 0 var(--s3);
     }
     .view {
-      padding: 0 var(--s4) var(--s3);
-    }
-    .dock {
-      display: grid;
-      gap: var(--s2);
-      padding: var(--s2) var(--s4) var(--s4);
-      background: var(--body);
-    }
-    .summary {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      min-height: 52px;
-    }
-    .summary span {
-      display: grid;
-      line-height: 1.4;
-    }
-    small {
-      color: var(--ink-2);
-      font-size: var(--t-sm);
-    }
-    .summary b {
-      color: var(--go-text);
-      padding: var(--s2) 0 var(--s2) var(--s4);
-    }
-    .veil {
-      display: block;
-      position: fixed;
-      inset: 0;
-      z-index: 10;
-      background: rgb(10 14 14 / 50%);
-    }
-    .sheet {
-      display: grid;
-      grid-template-rows: auto minmax(0, 1fr) auto;
-      position: fixed;
-      inset: auto 0 0;
-      z-index: 11;
-      max-height: 88%;
-      border-radius: 18px 18px 0 0;
-      background: var(--body);
-      box-shadow: var(--shadow-float);
-      animation: up var(--slow) var(--ease);
-    }
-    .grip {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: var(--s3) var(--s2) 0 var(--s5);
-    }
-    .grip h2 {
-      font-size: var(--t-lg);
-    }
-    .specs {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--s4);
-      padding: var(--s3) var(--s5);
-    }
-    .sheet .foot {
-      position: static;
-      padding: var(--s3) var(--s5) calc(var(--s4) + var(--safe-b));
-      border-top: 1px solid var(--line);
-    }
-  }
-  @keyframes up {
-    from {
-      transform: translateY(100%);
+      padding: 0 var(--s5) var(--s3);
     }
   }
 </style>
