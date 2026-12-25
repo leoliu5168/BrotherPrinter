@@ -73,7 +73,15 @@ impl App {
 }
 
 fn print_options() -> PrintOptions {
-    PrintOptions { paper: PaperSize::A4, quality: PrintQuality::Normal, copies: 1, fit: FitMode::Fit, pages: vec![], darkness: 0 }
+    PrintOptions {
+        paper: PaperSize::A4,
+        quality: PrintQuality::Normal,
+        copies: 1,
+        fit: FitMode::Fit,
+        pages: vec![],
+        turned: false,
+        darkness: 0,
+    }
 }
 
 fn scan_request() -> ScanRequest {
@@ -207,7 +215,15 @@ async fn two_quick_turns_are_half_a_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn copying() {
     let mut app = app("copy", Options { scan_time: Duration::from_millis(50), ..Options::default() }).await;
-    let request = CopyRequest { copies: 3, paper: PaperSize::A4, quality: PrintQuality::Normal, darkness: 0, zoom_percent: 100 };
+    let request = CopyRequest {
+        copies: 3,
+        paper: PaperSize::A4,
+        quality: PrintQuality::Normal,
+        darkness: 0,
+        zoom_percent: 100,
+        side: CopySide::Single,
+        turned: false,
+    };
     let id = app.engine.start_copy(request).unwrap();
     let (last, phases) = app.finish(&id).await;
     assert_eq!(last.phase, JobPhase::Done, "{:?}", last.error);
@@ -218,6 +234,34 @@ async fn copying() {
     // The scan is not kept.
     let left = std::fs::read_dir(app.dir.join("cache/scans")).unwrap().count();
     assert_eq!(left, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copying_both_sides_in_three_steps() {
+    let mut app = app("sides", Options { scan_time: Duration::from_millis(50), ..Options::default() }).await;
+    let step = |side, turned| CopyRequest {
+        copies: 1,
+        paper: PaperSize::A4,
+        quality: PrintQuality::Normal,
+        darkness: 0,
+        zoom_percent: 100,
+        side,
+        turned,
+    };
+    let scans = |app: &App| app.sim.scan_commands().iter().filter(|c| c.starts_with('X')).count();
+    // Without a front there is nothing to finish.
+    let id = app.engine.start_copy(step(CopySide::Finish, false)).unwrap();
+    assert_eq!(app.finish(&id).await.0.phase, JobPhase::Failed);
+    for (side, turned, scanned, jobs) in
+        [(CopySide::Front, false, 1, 0), (CopySide::Back, true, 2, 1), (CopySide::Finish, false, 2, 2)]
+    {
+        let id = app.engine.start_copy(step(side, turned)).unwrap();
+        let (last, _) = app.finish(&id).await;
+        assert_eq!(last.phase, JobPhase::Done, "{side:?} {:?}", last.error);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!((scans(&app), printed(&app.sim).len()), (scanned, jobs), "{side:?}");
+    }
+    assert_eq!(std::fs::read_dir(app.dir.join("cache/scans")).unwrap().count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

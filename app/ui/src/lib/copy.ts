@@ -9,7 +9,9 @@ import type {
   DiscoverySource,
   DocumentKind,
   ErrorCode,
-  ExportFormat,
+  SaveFormat,
+  Sides,
+  CopySide,
   FitMode,
   FixId,
   JobKind,
@@ -98,7 +100,7 @@ export const errorCopy = {
   },
   corruptFile: { title: '檔案內容不完整', hint: '檔案可能沒有下載完，或已經損壞。請重新下載或另存一份。' },
   passwordProtected: { title: '這份文件有密碼保護', hint: '請用原本的程式開啟，移除密碼或另存一份，再回來列印。' },
-  fileAccess: { title: '讀不到這個檔案', hint: '檔案可能被移動、刪除，或正由其他程式使用。' },
+  fileAccess: { title: '讀不到這個檔案', hint: '檔案可能被移動、刪除，或正由其他程式使用。儲存時也可能是空間不足。' },
   driverMissing: { title: '還缺少驅動程式', hint: '從 Brother 官方網站下載後，安裝會自動繼續。' },
   needsAdmin: { title: '需要系統管理員權限', hint: '請在 Windows 詢問時按「是」，再試一次。' },
   notSupportedHere: { title: '這台裝置不支援這個功能', hint: '請改用另一種方式，或在電腦版上操作。' },
@@ -180,7 +182,21 @@ export function jobTitle(job: JobUpdate): string {
   return job.title || jobKindCopy[job.kind];
 }
 
-/** Second line of the status strip: page facts, or the reason for the wait. */
+/** The way of a job in steps that people know. */
+const STEPS: Record<Exclude<JobKind, 'setup'>, JobPhase[][]> = {
+  print: [['waking', 'connecting'], ['rendering'], ['sending']],
+  scan: [['waking', 'connecting'], ['scanning'], ['processing']],
+  copy: [['waking', 'connecting'], ['scanning'], ['processing', 'rendering'], ['sending']],
+};
+/** How many steps there are and which one it is at; past the last when done. */
+export function stepsOf(job: JobUpdate): { count: number; at: number } {
+  if (job.kind === 'setup') return { count: 1, at: 0 };
+  const steps = STEPS[job.kind];
+  const at = job.phase === 'done' ? steps.length : steps.findIndex((s) => s.includes(job.phase));
+  return { count: steps.length, at: Math.max(0, at) };
+}
+
+/** Second line of the status strip: page facts, or the reason for the wait, or the phase. */
 export function jobLine(job: JobUpdate, seconds: number): string {
   const phase =
     job.phase === 'done' && job.kind !== 'scan' && job.kind !== 'setup' ? '已全部送到印表機' : phaseCopy[job.phase];
@@ -189,7 +205,8 @@ export function jobLine(job: JobUpdate, seconds: number): string {
   if (job.phase === 'done' && job.kind === 'setup') return '安裝完成';
   const wait = waitCopy(job.phase, seconds);
   const page = job.page && job.pages && job.pages > 1 ? `第 ${job.page} 頁，共 ${job.pages} 頁` : null;
-  return [phase, page, wait].filter(Boolean).join('　');
+  // One thing at a time, so that it fits: how far it is, else why it takes a while.
+  return page ?? wait ?? phase;
 }
 
 // --------------------------------------------------------------- options ---
@@ -230,14 +247,13 @@ export const scanColorCopy = {
   blackWhite: { title: '黑白文字', hint: '只有文字，檔案最小' },
 } satisfies Record<ScanColor, Said>;
 
-/** Up to what the scanner's sensor and stepper can do. */
+/** Up to what the machine agrees to: asked for 1200 dpi, a DCP-1610W answers 600. */
 export const dpiCopy: { dpi: number; title: string; hint: string }[] = [
   { dpi: 100, title: '最小檔案', hint: '只在螢幕上看，掃描最快' },
   { dpi: 150, title: '快速', hint: '傳給別人在螢幕上看' },
   { dpi: 200, title: '一般', hint: '文字清楚，檔案小' },
   { dpi: 300, title: '文件（建議）', hint: '清楚好讀，也適合再印出來' },
-  { dpi: 600, title: '照片', hint: '細節最多的實用選擇，掃描較慢、檔案較大' },
-  { dpi: 1200, title: '機器上限', hint: '底片、郵票等小東西才需要。掃一頁 A4 可能要好幾分鐘' },
+  { dpi: 600, title: '照片（機器上限）', hint: '細節最多，掃描較慢、檔案較大' },
 ];
 /** Text mode works on the whole page at once, which above this takes too much memory. */
 export const MAX_TEXT_DPI = 600;
@@ -248,7 +264,7 @@ export const exportCopy = {
   pdf: 'PDF',
   jpg: 'JPG',
   png: 'PNG',
-} satisfies Record<ExportFormat, string>;
+} satisfies Record<SaveFormat, string>;
 
 export const docKindCopy = {
   pdf: 'PDF',
@@ -407,3 +423,20 @@ export const setupCopy = {
 } satisfies Record<SetupStepId, Said>;
 
 export const setupOrder = Object.keys(setupCopy) as SetupStepId[];
+
+/** For people: 27 MB, 1.2 GB. */
+export const fileSize = (bytes: number) =>
+  bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${Math.round(bytes / 1e6)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+
+export const sidesCopy = {
+  one: { title: '單面', hint: '每張紙只印一面' },
+  long: { title: '長邊翻', hint: '像書本左右翻，直式文件用這個' },
+  short: { title: '短邊翻', hint: '像月曆往上翻，橫式簡報用這個' },
+} satisfies Record<Sides, Said>;
+
+/** Two-sided copying: what each step does, and what the user does before it. */
+export const copyStepCopy = {
+  front: { doing: '掃第一面', before: '', go: '' },
+  back: { doing: '掃第二面並列印', before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面' },
+  finish: { doing: '印另一面', before: '把紙放回去，印另一面', go: '放好了，印另一面' },
+} satisfies Record<Exclude<CopySide, 'single'>, { doing: string; before: string; go: string }>;

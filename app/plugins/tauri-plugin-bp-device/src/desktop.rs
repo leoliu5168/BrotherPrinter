@@ -39,6 +39,10 @@ impl<R: Runtime> Device<R> {
     pub async fn open_print_service_settings(&self) -> Result<()> {
         unsupported()
     }
+    /// Shows Downloads/SwiftPrint in the phone's file manager.
+    pub async fn open_downloads(&self) -> Result<()> {
+        unsupported()
+    }
     /// Stores the files in Downloads/SwiftPrint and returns that place in readable form.
     pub async fn save_to_downloads(&self, _files: &[PathBuf]) -> Result<String> {
         unsupported()

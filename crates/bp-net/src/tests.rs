@@ -237,9 +237,9 @@ async fn scans_in_every_mode_and_record_style() {
             let pages = scan(sim.ip, ports(&sim), &request(100, color), &dir.0, &ctx).await.unwrap();
             let [page] = &pages[..] else { panic!("{} pages", pages.len()) };
             let what = format!("{records:?} {color:?}");
-            assert_eq!((page.width, page.height, page.dpi), (816, 1161, 100), "{what}");
+            assert_eq!((page.width, page.height, page.dpi), (816, 1145, 100), "{what}");
             let (w, h, channels, px) = decode(&page.path);
-            assert_eq!((w, h), (816, 1161), "{what}");
+            assert_eq!((w, h), (816, 1145), "{what}");
             assert_eq!(channels, if color == ScanColor::Color { 3 } else { 1 }, "{what}");
             // The red bar sits at 15..45 x 15..25 mm: upright, not mirrored, colours in order.
             let at = |mm_x: usize, mm_y: usize| &px[(mm_y * 1000 / 254 * w + mm_x * 1000 / 254) * channels..][..channels];
@@ -266,7 +266,7 @@ async fn scans_in_every_mode_and_record_style() {
     // Only finished pages are left behind.
     assert_eq!(dir.files(), 12);
     let start = sim.scan_commands().into_iter().find(|c| c.starts_with('X')).unwrap();
-    assert!(start.contains("\nA=0,0,816,1161\n"), "{start}");
+    assert!(start.contains("\nA=0,0,816,1145\n"), "{start}");
 }
 
 #[tokio::test]
@@ -464,7 +464,10 @@ async fn a_moved_printer_is_found_again() {
 #[tokio::test]
 async fn the_report_is_useful_and_discreet() {
     let sim = Sim::start(Options::default()).await;
-    let text = capture_report(sim.ip, ports(&sim), Some(printer_sim::SSID)).await;
+    let steps = std::sync::Mutex::new(Vec::new());
+    let text = capture_report(sim.ip, ports(&sim), Some(printer_sim::SSID), |part| steps.lock().unwrap().push(part)).await;
+    let steps = steps.into_inner().unwrap();
+    assert!(steps.windows(2).all(|w| w[0] < w[1]) && steps.last() == Some(&1.0), "{steps:?}");
     assert!(text.contains("DCP-1610W") && text.contains("CGRAY 300,300: greeting \"+OK 200\", reply "), "{text}");
     assert!(!text.contains(printer_sim::SERIAL) && text.contains("***0042"));
     assert!(!text.contains(printer_sim::SSID));
@@ -495,7 +498,7 @@ fn page(dir: &Dir, orientation: Option<u8>) -> ScannedPage {
     let path = dir.0.join(format!("{id}.jpg"));
     std::fs::write(&path, jpeg).unwrap();
     let turned = matches!(orientation, Some(6 | 8));
-    ScannedPage { id, path, width: if turned { 20 } else { 40 }, height: if turned { 40 } else { 20 }, dpi: 72 }
+    ScannedPage { id, path, width: if turned { 20 } else { 40 }, height: if turned { 40 } else { 20 }, dpi: 72, bytes: 1 }
 }
 
 #[tokio::test]
@@ -563,4 +566,88 @@ async fn the_highest_resolution_is_what_the_machine_can_do() {
         assert_eq!(page.dpi, dpi, "{offers:?} {asked} {color:?}");
         assert_eq!((page.width, page.height), (1050 * u32::from(dpi) / 254 / 16 * 16, 1480 * u32::from(dpi) / 254));
     }
+}
+
+/// The bytes a DCP-1610W with firmware Y2302031002 sent on 2026-12-25, taken from a user's report.
+const REAL_300: &[u8] = b"\x00\x1d\x00300,300,2,209,2480,291,3437,\x00";
+const REAL_600: &[u8] = b"\x00\x1d\x00600,600,2,209,4960,291,6874,\x00";
+
+#[tokio::test]
+async fn the_real_machines_answer_is_understood() {
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 80).encode(&vec![200; 64 * 64 * 3], 64, 64, jpeg_encoder::ColorType::Rgb).unwrap();
+    let mut data = vec![0x64, 7, 0, 1, 0, 0x84, 0, 0, 0, 0];
+    data.extend((jpeg.len() as u16).to_le_bytes());
+    data.extend(&jpeg);
+    data.extend([0x82, 7, 0, 1, 0, 0x84, 0, 0, 0, 0, 0x80]);
+    for (reply, dpi) in [(REAL_300, 300), (REAL_600, 600)] {
+        let pages = scan_scripted("real", reply.to_vec(), data.clone()).await.unwrap();
+        assert_eq!((pages[0].dpi, pages[0].width, pages[0].height), (dpi, 64, 64));
+    }
+    // The same without the status byte, as older machines send it.
+    assert_eq!(scan_scripted("older", REAL_300[1..].to_vec(), data).await.unwrap()[0].dpi, 300);
+}
+
+#[tokio::test]
+async fn the_machine_says_why_it_does_not_scan() {
+    let real = || REAL_300.to_vec();
+    for (info, data, code) in [
+        (vec![0xC5], vec![], ErrorCode::Busy),
+        (vec![0xC7], vec![], ErrorCode::CoverOpen),
+        (real(), vec![0xC4], ErrorCode::CoverOpen),
+        (real(), vec![0xC5], ErrorCode::Busy),
+        // The stop key at the machine.
+        (real(), vec![0x86], ErrorCode::Cancelled),
+        (real(), vec![0xC3], ErrorCode::Protocol),
+    ] {
+        assert_eq!(scan_scripted("says", info, data.clone()).await.unwrap_err().code, code, "{data:02x?}");
+    }
+}
+
+#[tokio::test]
+async fn both_kinds_of_machine_scan() {
+    let dir = Dir::new("kinds");
+    let sim = Sim::start(Options { scan_time: Duration::from_millis(20), ..Options::default() }).await;
+    let (ctx, _p) = JobCtx::new();
+    for info_status in [true, false] {
+        sim.set(|o| o.info_status = info_status);
+        let page = scan(sim.ip, ports(&sim), &request(300, ScanColor::Color), &dir.0, &ctx).await.unwrap().remove(0);
+        assert_eq!((page.dpi, page.width, page.height), (300, 2480, 3437));
+    }
+}
+
+#[tokio::test]
+async fn a_small_pdf_is_much_smaller_and_keeps_paper_size_and_turn() {
+    let dir = Dir::new("small");
+    // A page with grain, as a scan has it, turned by its tag.
+    let (w, h) = (1240u32, 1754u32);
+    let mut seed = 7u32;
+    let pixels: Vec<u8> = (0..w * h * 3)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            190 + (seed >> 27) as u8
+        })
+        .collect();
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 88).encode(&pixels, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).unwrap();
+    let path = dir.0.join("page.jpg");
+    std::fs::write(&path, &jpeg).unwrap();
+    let page = ScannedPage { id: "p".into(), path, width: w, height: h, dpi: 600, bytes: jpeg.len() as u64 };
+    let mut boxes = Vec::new();
+    let mut sizes = Vec::new();
+    for format in [ExportFormat::Pdf, ExportFormat::PdfSmall] {
+        let dest = dir.0.join(format!("{format:?}.pdf"));
+        export_pages(&[page.clone(), page.clone()], format, &dest).await.unwrap();
+        let data = std::fs::read(&dest).unwrap();
+        let text = String::from_utf8_lossy(&data);
+        let from = text.find("/MediaBox").unwrap();
+        boxes.push(text[from..from + 40].to_string());
+        assert!(text.contains("/Count 2"));
+        if format == ExportFormat::PdfSmall {
+            assert!(text.contains("/Width 310/Height 439"), "150 dpi");
+        }
+        sizes.push(data.len());
+    }
+    assert_eq!(boxes[0], boxes[1]);
+    assert!(sizes[1] * 8 < sizes[0], "{sizes:?}");
 }

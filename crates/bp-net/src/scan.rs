@@ -124,7 +124,8 @@ async fn page(
         let _ = std::fs::remove_file(path);
         return Err(AppError::cancelled());
     }
-    Ok(ScannedPage { id, path, width, height, dpi: window.dpi })
+    let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+    Ok(ScannedPage { id, path, width, height, dpi: window.dpi, bytes })
 }
 
 struct Temp(PathBuf);
@@ -246,14 +247,21 @@ async fn send(socket: &mut TcpStream, text: String) -> Result<()> {
     socket.write_all(&bytes).await.map_err(lost)
 }
 
-/// The reply to `ESC I`: two bytes of length, then text. Anything else goes into the error as a
-/// whole; the first two bytes alone would not tell what this machine speaks.
+/// The reply to `ESC I`: a status byte, two bytes of length, then text. A DCP-1610W says
+/// `00 1d 00 "300,300,2,209,2480,291,3437," 00`; older machines leave the status byte out. Anything
+/// else goes into the error as a whole.
 async fn read_info(socket: &mut TcpStream) -> Result<Vec<u8>> {
     let mut got = Vec::new();
     let mut buf = [0u8; 512];
     let mut patience = ANSWER;
     loop {
-        if let [a, b, text @ ..] = &got[..] {
+        let status = got.first().copied().unwrap_or(0);
+        if status >= 0x80 {
+            return Err(trouble(status).unwrap_or_else(|| protocol("the scanner declines", &got)));
+        }
+        // No text is this short or a multiple of 256 long, so a zero in front is the status.
+        let reply = if status == 0 { got.get(1..).unwrap_or_default() } else { &got[..] };
+        if let [a, b, text @ ..] = reply {
             let len = usize::from(u16::from_le_bytes([*a, *b]));
             if (5..=512).contains(&len) && text.len() >= len {
                 return Ok(text[..len].to_vec());
@@ -268,6 +276,17 @@ async fn read_info(socket: &mut TcpStream) -> Result<Vec<u8>> {
         }
         patience = Duration::from_secs(3);
     }
+}
+
+/// What a status byte of the scanner means for the user, as far as it has a name of its own.
+fn trouble(status: u8) -> Option<AppError> {
+    let (code, what) = match status {
+        0x83 | 0x86 => (ErrorCode::Cancelled, "stopped at the machine"),
+        0xC4 | 0xC7 | 0xCA => (ErrorCode::CoverOpen, "cover open"),
+        0xC5 => (ErrorCode::Busy, "scanner busy"),
+        _ => return None,
+    };
+    Some(AppError::new(code, format!("{what} ({status:02x})")))
 }
 
 /// `ESC X`: start, then records until the end marker.
@@ -374,7 +393,11 @@ enum State {
     Header(u16),
     DataLength,
     Data(u16),
-    /// End of page: a type byte plus `n` more.
+    /// A white line: a header of some length and no data.
+    BlankLength,
+    Blank(u16),
+    /// End of page: a header, too.
+    PageLength,
     PageEnd(u16),
 }
 
@@ -390,6 +413,8 @@ pub(crate) struct Parser {
     pub head: Vec<u8>,
     seen: u64,
     pages: u32,
+    /// White lines before the first one with data, whose width is not known yet.
+    blank: u32,
     raw: Option<Raw>,
     jpeg: bool,
     /// Real image data was seen, so the records are understood.
@@ -425,7 +450,7 @@ impl Parser {
     }
 
     fn page_ended(&self) -> bool {
-        self.pages > 0 || matches!(self.state, State::PageEnd(_))
+        self.pages > 0 || matches!(self.state, State::PageLength | State::PageEnd(_))
     }
 
     /// Records that are read wrongly mostly end in waiting for data that never comes. That is not
@@ -462,12 +487,17 @@ impl Parser {
                     self.kind = byte;
                     match byte {
                         JOB_END => return Ok(true),
-                        PAGE_END => State::PageEnd(9),
-                        // Errors are C2 (no document), C3 (jam), C4 (cover)...
-                        0xC4 => return Err(AppError::new(ErrorCode::CoverOpen, "scanner reports C4")),
-                        0xC0..=0xFF => return Err(self.fail("the scanner reports an error")),
+                        PAGE_END => State::PageLength,
+                        // Another page follows, order of the pages: nothing to do for one sheet.
+                        0x81 | 0x84 | 0x85 => State::Type,
+                        // C2 no document, C3 jam, C4 cover, C5 busy...
+                        0x83.. => return Err(trouble(byte).unwrap_or_else(|| self.fail("the scanner reports an error"))),
                         0x40..=0x7F => State::Length,
-                        _ => return Err(self.fail("unknown record")),
+                        0x00..=0x3F if self.long == Some(false) => {
+                            self.white_line(out);
+                            State::Type
+                        }
+                        0x00..=0x3F => State::BlankLength,
                     }
                 }
                 State::Length => match self.two(byte) {
@@ -490,17 +520,37 @@ impl Parser {
                     Some(0) => State::Type,
                     Some(n) => State::Data(n),
                 },
+                State::BlankLength => match self.two(byte) {
+                    None => State::BlankLength,
+                    // Longer than any header: these are not the records we know.
+                    Some(n) if n > 64 => return Err(self.fail("unknown record")),
+                    Some(0) => {
+                        self.white_line(out);
+                        State::Type
+                    }
+                    Some(n) => State::Blank(n),
+                },
+                State::Blank(1) => {
+                    self.white_line(out);
+                    State::Type
+                }
+                State::Blank(n) => State::Blank(n - 1),
+                // The short style ends a page with a bare 82, directly followed by 80.
+                State::PageLength if self.word.is_empty() && byte == JOB_END => return Ok(true),
+                State::PageLength => match self.two(byte) {
+                    None => State::PageLength,
+                    Some(n) if n > 64 => return Err(self.fail("unknown end of page")),
+                    Some(0) => {
+                        self.pages += 1;
+                        State::Type
+                    }
+                    Some(n) => State::PageEnd(n),
+                },
                 State::PageEnd(1) => {
                     self.pages += 1;
                     State::Type
                 }
-                State::PageEnd(n) => {
-                    // The short style ends a page with a bare 82, directly followed by 80.
-                    if n == 9 && byte == JOB_END {
-                        return Ok(true);
-                    }
-                    State::PageEnd(n - 1)
-                }
+                State::PageEnd(n) => State::PageEnd(n - 1),
                 State::Data(_) => unreachable!("handled above"),
             };
         }
@@ -512,6 +562,18 @@ impl Parser {
         let [a, b] = self.word[..] else { return None };
         self.word.clear();
         Some(u16::from_le_bytes([a, b]))
+    }
+
+    /// A JPEG stream holds its white lines itself.
+    fn white_line(&mut self, out: &mut Vec<u8>) {
+        match &mut self.raw {
+            Some(raw) if raw.width > 0 => {
+                out.resize(out.len() + raw.width * usize::from(raw.channels), 255);
+                raw.lines += 1;
+            }
+            _ if !self.jpeg => self.blank += 1,
+            _ => {}
+        }
     }
 
     /// Whether this record's payload is part of a JPEG stream. The type byte says so on known
@@ -546,6 +608,9 @@ impl Parser {
             raw.width = line.len();
             raw.channels = if plane == 0 { 1 } else { 3 };
             self.proven = true;
+            let blank = std::mem::take(&mut self.blank);
+            out.resize(out.len() + blank as usize * raw.width * usize::from(raw.channels), 255);
+            raw.lines += blank;
         }
         if line.len() != raw.width || (raw.channels == 1) != (plane == 0) {
             return Err(self.fail("line lengths differ"));
@@ -931,6 +996,22 @@ mod tests {
                 let light = stroke(i) == (letter > ground);
                 assert!(if light { *v > 220 } else { *v < 40 }, "{letter} on {ground}: {v} at {i}");
             }
+        }
+    }
+
+    /// White lines come as a header without data; they must not shorten the page.
+    #[test]
+    fn white_lines_are_kept() {
+        let head = |kind: u8| [kind, 7, 0, 1, 0, 0x84, 0, 0, 0, 0];
+        let line = |v: u8| [&head(0x40)[..], &[4, 0], &[v; 4]].concat();
+        let stream = [head(0x00).to_vec(), line(10), head(0x00).to_vec(), line(20), head(0x82).to_vec(), vec![0x80]].concat();
+        // In one piece and byte by byte.
+        for size in [stream.len(), 1] {
+            let (mut parser, mut out) = (Parser::default(), Vec::new());
+            let done = stream.chunks(size).map(|c| parser.feed(c, &mut out).unwrap()).last();
+            assert_eq!(done, Some(true));
+            assert_eq!(parser.format(), Some(Format::Raw { width: 4, channels: 1 }));
+            assert_eq!(out, [[255; 4], [10; 4], [255; 4], [20; 4]].concat());
         }
     }
 }

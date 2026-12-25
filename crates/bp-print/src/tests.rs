@@ -11,7 +11,15 @@ fn gray(width: u32, height: u32, f: impl Fn(u32, u32) -> u8) -> GrayPage {
 }
 
 fn options() -> PrintOptions {
-    PrintOptions { paper: PaperSize::A4, quality: PrintQuality::Normal, copies: 1, fit: FitMode::Fit, pages: vec![], darkness: 0 }
+    PrintOptions {
+        paper: PaperSize::A4,
+        quality: PrintQuality::Normal,
+        copies: 1,
+        fit: FitMode::Fit,
+        pages: vec![],
+        turned: false,
+        darkness: 0,
+    }
 }
 
 async fn listener() -> (TcpListener, SocketAddr) {
@@ -542,4 +550,101 @@ async fn protected_pdfs_open_with_their_password_only() {
         print_document(at, &request, right, &ctx).await.unwrap();
         assert_eq!(hbp::decode::pages(&sink.await.unwrap(), 604).len(), 2);
     }
+}
+
+/// Above LARGE a file is mapped instead of read; it must open, show and print all the same.
+#[tokio::test]
+async fn a_large_pdf_opens_without_being_read_as_a_whole() {
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut at = Vec::new();
+    let draw = "0 0 100 100 re f";
+    let filler = vec![b' '; 17 << 20];
+    let objects: [Vec<u8>; 5] = [
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Count 1/Kids[3 0 R]>>".to_vec(),
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>".to_vec(),
+        format!("<</Length {}>>stream\n{draw}\nendstream", draw.len()).into_bytes(),
+        [format!("<</Length {}>>stream\n", filler.len()).as_bytes(), &filler, b"\nendstream"].concat(),
+    ];
+    for (i, object) in objects.iter().enumerate() {
+        at.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n", i + 1).bytes());
+        pdf.extend(object);
+        pdf.extend(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend(b"xref\n0 6\n0000000000 65535 f \n");
+    at.iter().for_each(|at| pdf.extend(format!("{at:010} 00000 n \n").bytes()));
+    pdf.extend(format!("trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    let path = std::env::temp_dir().join(format!("bp-print-large-{}.pdf", std::process::id()));
+    std::fs::write(&path, pdf).unwrap();
+    assert_eq!(document_info(&path, None).await.unwrap().pages, 1);
+    let png = render_preview(&path, None, 1, 100).await.unwrap();
+    let image = image::load_from_memory(&png).unwrap().to_luma8();
+    // The square lies at the bottom left.
+    assert!(image.get_pixel(20, 80).0[0] < 20 && image.get_pixel(80, 20).0[0] > 235);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn chosen_pages_become_a_file_of_their_own() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/locked-aes256.pdf");
+    let before = std::fs::read(&source).unwrap();
+    let dest = std::env::temp_dir().join(format!("bp-print-pages-{}.pdf", std::process::id()));
+    export_pages(&source, Some("secret-123"), &[2], &dest).await.unwrap();
+    // Opens without the password, and shows just what page 2 of the original shows.
+    assert_eq!(document_info(&dest, None).await.unwrap().pages, 1);
+    let was = render_preview(&source, Some("secret-123"), 2, 300).await.unwrap();
+    let is = render_preview(&dest, None, 1, 300).await.unwrap();
+    let (was, is) = (image::load_from_memory(&was).unwrap().to_luma8(), image::load_from_memory(&is).unwrap().to_luma8());
+    assert_eq!(was.dimensions(), is.dimensions());
+    assert!(was.pixels().zip(is.pixels()).all(|(a, b)| a.0[0].abs_diff(b.0[0]) < 3));
+    assert!(was.pixels().any(|p| p.0[0] < 50), "the page is not empty");
+    // The other page is not hidden in it, and the original is as it was.
+    export_pages(&source, Some("secret-123"), &[2, 1], &dest).await.unwrap();
+    assert_eq!(document_info(&dest, None).await.unwrap().pages, 2);
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+    for (pages, code) in [(vec![], ErrorCode::Internal), (vec![3], ErrorCode::Internal), (vec![0], ErrorCode::Internal)] {
+        assert_eq!(export_pages(&source, Some("secret-123"), &pages, &dest).await.unwrap_err().code, code);
+    }
+    std::fs::remove_file(dest).unwrap();
+}
+
+/// Both sides by hand: first the backs, last one first and upside down, then the fronts. A mark at
+/// the same place of both pages must be at the same place of the sheet when it is turned over
+/// its long edge.
+#[tokio::test]
+async fn the_back_meets_the_front() {
+    // Page 1, 2, 3: a mark 100 x 20 pt, 50 pt from the left and 60 pt from the top.
+    let path = temp("sides.pdf", &pdf((595, 842), &[[50, 762, 100, 20], [50, 762, 100, 20], [50, 762, 100, 20]]));
+    let print = |pages: Vec<u32>, turned: bool, fit: FitMode| {
+        let path = path.clone();
+        async move {
+            let (l, at) = listener().await;
+            let sink = receive_all(l);
+            let options = PrintOptions { pages, turned, fit, ..options() };
+            let (ctx, _rx) = JobCtx::new();
+            print_document(at, &PrintRequest { path, title: "t".into(), options }, None, &ctx).await.unwrap();
+            hbp::decode::pages(&sink.await.unwrap(), 604).iter().map(ink_box).collect::<Vec<_>>()
+        }
+    };
+    let front = print(vec![1, 3], false, FitMode::Actual).await;
+    let back = print(vec![0, 2], true, FitMode::Actual).await;
+    assert_eq!((front.len(), back.len()), (2, 2));
+    // The side without a page is empty but there, or the sheets would no longer match.
+    assert_eq!(back[0], None);
+    let (l, t, r, b) = front[0].unwrap();
+    let (bl, bt, br, bb) = back[1].unwrap();
+    // In pixels of the paper: the raster begins 8 pt from the left and 16 pt from the top.
+    let (w, h) = (595.28 / 72.0 * 600.0, 841.89 / 72.0 * 600.0);
+    let (x, y) = (8.0 / 72.0 * 600.0, 16.0 / 72.0 * 600.0);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 12.0, "{a} {b}");
+    near(w - (br as f64 + x), l as f64 + x);
+    near(w - (bl as f64 + x), r as f64 + x);
+    near(h - (bb as f64 + y), t as f64 + y);
+    near(h - (bt as f64 + y), b as f64 + y);
+    // Fitted to the paper nothing is cut off either.
+    let fitted = print(vec![2], true, FitMode::Fit).await[0].unwrap();
+    assert!(fitted.2 - fitted.0 > 780 && fitted.3 - fitted.1 > 150, "{fitted:?}");
+    std::fs::remove_file(path).unwrap();
 }

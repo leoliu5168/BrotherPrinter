@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import Machine from '../components/Machine.svelte';
+  import Ring from '../components/Ring.svelte';
   import { jobKindCopy, phaseCopy, statusCopy, supplyCopy, waitCopy } from '../lib/copy';
   import { activityOf, describe } from '../lib/machine';
   import { app, isFinal } from '../lib/store.svelte';
@@ -31,6 +32,8 @@
     refreshing = false;
   }
   const amount = (x: Supply | undefined) => (x?.percent != null ? `約 ${x.percent}%` : supplyCopy[x?.level ?? 'unknown']);
+  const mood = $derived(!s ? 'wait' : bad ? (s.state === 'offline' ? 'off' : 'help') : job ? 'busy' : s.state === 'sleeping' ? 'sleep' : 'ok');
+  const moodText = { wait: '連線中', off: '離線', help: '需要處理', busy: '工作中', sleep: '休眠中', ok: '已就緒' };
   const time = $derived(s ? new Date(s.updatedAt).toLocaleTimeString('zh-TW', { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '');
   const n = $derived(app.network);
   const same = $derived.by(() => {
@@ -41,8 +44,12 @@
 </script>
 
 <div class="home scroll">
-  <section class="stage">
-    <div class="machine"><Machine {activity} text={online ? s?.panelText : ''} label={describe(s)} /></div>
+  <section class="stage {mood}">
+    <header>
+      <h2 class="ellipsis">{app.printer?.name ?? '印表機'}</h2>
+      <span class="state"><i></i>{moodText[mood]}</span>
+    </header>
+    <div class="machine"><Machine {activity} label={describe(s)} /></div>
     <div class="say" aria-live="polite">
       <h1 class={{ bad }}>{said.title}</h1>
       <p class="muted">{said.hint}</p>
@@ -52,57 +59,53 @@
       {/if}
     </div>
     <div class="actions">
-      <button class="act" data-act="print" onclick={() => app.go('print')}><Icon name="print" size={30} /><strong>列印</strong><span>檔案、照片</span></button>
-      <button class="act" data-act="copy" onclick={() => app.go('copy')}><Icon name="copy" size={30} /><strong>影印</strong><span>放上原稿就印</span></button>
-      <button class="act" data-act="scan" onclick={() => app.go('scan')}><Icon name="scan" size={30} /><strong>掃描</strong><span>存成 PDF 或圖片</span></button>
+      <button class="act print" data-act="print" onclick={() => app.go('print')}><span class="tile"><Icon name="print" size={34} /></span><strong>列印</strong><span class="what">文件、照片</span><span class="next"><Icon name="right" size={26} /></span></button>
+      <button class="act copy" data-act="copy" onclick={() => app.go('copy')}><span class="tile"><Icon name="copy" size={28} /></span><strong>影印</strong><span class="what">放上原稿就印</span></button>
+      <button class="act scan" data-act="scan" onclick={() => app.go('scan')}><span class="tile"><Icon name="scan" size={28} /></span><strong>掃描</strong><span class="what">存成 PDF 或圖片</span></button>
     </div>
   </section>
 
   <section class="facts">
-    <header>
-      <h2 class="ellipsis">{app.printer?.name ?? '印表機'}</h2>
-      <button class={['icon-btn', { refreshing }]} aria-label="重新整理狀態" onclick={refresh}><Icon name="refresh" size={20} /></button>
-    </header>
-    <dl>
-      <div>
-        <dt>碳粉</dt>
-        <dd class={{ low: s?.toner.level === 'low' || s?.toner.level === 'empty' }}>
-          {amount(s?.toner)}
-          {#if s?.toner.percent != null}<i class="gauge"><b style:transform="scaleX({s.toner.percent / 100})"></b></i>{/if}
-        </dd>
+    <div class="card">
+      <div class="rings">
+        <Ring label="碳粉" percent={s?.toner.percent ?? null} text={s?.toner.percent != null ? supplyCopy[s.toner.level] : amount(s?.toner)} low={s?.toner.level === 'low' || s?.toner.level === 'empty'} />
+        <Ring label="感光鼓" percent={s?.drum.percent ?? null} text={s?.drum.percent != null ? supplyCopy[s.drum.level] : amount(s?.drum)} low={s?.drum.level === 'low' || s?.drum.level === 'empty'} />
       </div>
-      <div>
-        <dt>感光鼓</dt>
-        <dd class={{ low: s?.drum.level === 'low' || s?.drum.level === 'empty' }}>
-          {amount(s?.drum)}
-          {#if s?.drum.percent != null}<i class="gauge"><b style:transform="scaleX({s.drum.percent / 100})"></b></i>{/if}
-        </dd>
-      </div>
-      <div><dt>已印頁數</dt><dd class="num">{s?.pageCount != null ? s.pageCount.toLocaleString('zh-TW') : '未提供'}</dd></div>
-    </dl>
+      <p class="count"><span>已印頁數</span><strong class="num">{s?.pageCount != null ? s.pageCount.toLocaleString('zh-TW') : '未提供'}</strong></p>
+    </div>
 
-    <h3><Icon name="wifi" size={20} />Wi-Fi</h3>
-    <dl>
-      <div>
-        <dt>印表機連到</dt>
-        <dd class="ellipsis">{n?.printer.ssid ?? '未提供'}{#if n?.printer.ssid && n.printer.band}<small>{n.printer.band}</small>{/if}</dd>
-      </div>
-      <div>
-        <dt>{app.android ? '這支手機連到' : '這台電腦連到'}</dt>
-        <dd class="ellipsis">
-          {#if n?.hostSsidNeedsPermission && !n.host.ssid}
-            <button class="link" onclick={() => app.run(app.api.requestWifiName())}>允許後顯示名稱</button>
-          {:else}
-            {n?.host.ssid ?? '未提供'}{#if n?.host.band}<small>{n.host.band}</small>{/if}
-          {/if}
-        </dd>
-      </div>
-      <div><dt>印表機位址</dt><dd class="num selectable">{app.printer?.ip ?? ''}</dd></div>
-    </dl>
-    {#if same !== null}
-      <p class={['same', { no: !same }]}><Icon name={same ? 'ok' : 'warn'} size={20} />{same ? '在同一個網路，可以直接使用' : '不在同一個網路，請讓兩邊連到同一個 Wi-Fi'}</p>
-    {/if}
-    {#if s}<p class="small muted num when">{time} 更新</p>{/if}
+    <details class="card net">
+      <summary>
+        <span class={['tile', { no: same === false }]}><Icon name="wifi" size={24} /></span>
+        <span class="which">
+          <strong class="ellipsis">{n?.printer.ssid ?? n?.host.ssid ?? 'Wi-Fi'}</strong>
+          <small class={{ no: same === false }}>{same === null ? '查看網路資訊' : same ? '在同一個網路，可以直接使用' : '不在同一個網路，請連到同一個 Wi-Fi'}</small>
+        </span>
+        <span class="turn"><Icon name="down" size={20} /></span>
+      </summary>
+      <dl>
+        <div>
+          <dt>印表機連到</dt>
+          <dd class="ellipsis">{n?.printer.ssid ?? '未提供'}{#if n?.printer.ssid && n.printer.band}<small>{n.printer.band}</small>{/if}</dd>
+        </div>
+        <div>
+          <dt>{app.android ? '這支手機連到' : '這台電腦連到'}</dt>
+          <dd class="ellipsis">
+            {#if n?.hostSsidNeedsPermission && !n.host.ssid}
+              <button class="link" onclick={() => app.run(app.api.requestWifiName())}>允許後顯示名稱</button>
+            {:else}
+              {n?.host.ssid ?? '未提供'}{#if n?.host.band}<small>{n.host.band}</small>{/if}
+            {/if}
+          </dd>
+        </div>
+        {#if online && s?.panelText}<div><dt>面板顯示</dt><dd class="ellipsis">{s.panelText}</dd></div>{/if}
+        <div><dt>印表機位址</dt><dd class="num selectable">{app.printer?.ip ?? ''}</dd></div>
+      </dl>
+    </details>
+
+    <button class={['again', { refreshing }]} aria-label="重新整理狀態" onclick={refresh}>
+      <Icon name="refresh" size={18} /><span class="num">{s ? `${time} 更新` : '重新整理'}</span>
+    </button>
   </section>
 </div>
 
@@ -110,20 +113,82 @@
   .home {
     height: 100%;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 312px;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    background: var(--ground);
   }
   .stage {
+    --glow: var(--print-soft);
+    position: relative;
     display: grid;
-    grid-template-rows: minmax(0, 1fr) auto auto;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
     justify-items: center;
-    align-items: end;
-    gap: var(--s5);
-    padding: var(--s6) var(--gutter);
-    background: var(--ground);
+    gap: var(--s4);
+    padding: var(--s5) var(--gutter) var(--s6);
     min-height: 0;
+    background: radial-gradient(closest-side, var(--glow), transparent) 50% 34% / min(150%, 900px) 78% no-repeat;
+  }
+  .help {
+    --glow: var(--amber-soft);
+  }
+  .off {
+    --glow: var(--red-soft);
+  }
+  .sleep,
+  .wait {
+    --glow: var(--scan-soft);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+    width: 100%;
+    max-width: 660px;
+  }
+  h2 {
+    font-size: var(--t-lg);
+  }
+  .state {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    padding: 0 14px 0 12px;
+    border-radius: 17px;
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
+    font-size: var(--t-sm);
+    font-weight: 600;
+  }
+  .state i {
+    --dot: var(--print);
+    position: relative;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--dot);
+  }
+  .state i::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--dot);
+    animation: ping 2.2s ease-out infinite;
+  }
+  .help .state i {
+    --dot: var(--amber);
+  }
+  .off .state i {
+    --dot: var(--red);
+  }
+  .sleep .state i,
+  .wait .state i {
+    --dot: var(--scan);
   }
   .machine {
-    width: min(100%, 520px, 74vh);
+    width: min(100%, 480px, 62vh);
     align-self: center;
   }
   .say {
@@ -153,65 +218,175 @@
   }
   .actions {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: 1.35fr 1fr 1fr;
     gap: var(--s3);
-    width: min(100%, 620px);
+    width: min(100%, 700px);
   }
   .act {
+    --hue: var(--print);
+    --tint: var(--print-soft);
     display: grid;
     grid-template-columns: auto 1fr;
     column-gap: var(--s3);
     align-items: center;
-    padding: var(--s3) var(--s4);
+    padding: var(--s4);
     border-radius: var(--r-lg);
-    background: var(--go);
-    color: var(--go-ink);
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
     transition: transform var(--mid) var(--ease);
+    animation: arrive 380ms var(--ease) backwards;
+  }
+  /* Used most, so it is seen first. */
+  .act.print {
+    grid-template-columns: auto 1fr auto;
+    column-gap: var(--s4);
+    background: linear-gradient(150deg, var(--go-2), var(--go) 70%);
+    color: var(--go-ink);
+    box-shadow: var(--shadow-go);
+  }
+  .act.print .tile {
+    width: 68px;
+    height: 68px;
+    border-radius: 22px;
+    background: rgb(255 255 255 / 20%);
+    color: inherit;
+  }
+  .act.print strong {
+    font-size: var(--t-xl);
+  }
+  .act.print .what {
+    color: inherit;
+    opacity: 0.92;
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .next {
+    grid-area: 1 / 3 / 3 / 4;
+    opacity: 0.85;
+  }
+  .copy {
+    --hue: var(--copy);
+    --tint: var(--copy-soft);
+    animation-delay: 50ms;
+  }
+  .scan {
+    --hue: var(--scan);
+    --tint: var(--scan-soft);
+    animation-delay: 100ms;
   }
   .act:active {
-    transform: scale(0.97);
-    background: var(--go-press);
+    transform: scale(0.96);
     transition-duration: 0ms;
   }
-  .act :global(svg) {
+  .tile {
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 52px;
+    border-radius: 17px;
+    background: var(--tint, var(--print-soft));
+    color: var(--hue, var(--print));
+  }
+  .act .tile {
     grid-row: 1 / 3;
+    transition: transform var(--slow) var(--spring);
+  }
+  .act:active .tile {
+    transform: scale(1.12);
   }
   .act strong {
     font-size: var(--t-lg);
     line-height: 1.3;
+    align-self: end;
   }
-  .act span {
+  .what {
+    align-self: start;
     font-size: var(--t-sm);
-    opacity: 0.88;
+    color: var(--ink-2);
     line-height: 1.4;
   }
   @media (hover: hover) {
     .act:hover {
-      background: var(--go-press);
+      transform: translateY(-3px);
+    }
+    .act:hover .tile {
+      transform: scale(1.06);
     }
   }
   .facts {
-    padding: var(--s5);
+    display: grid;
+    align-content: start;
+    gap: var(--s4);
+    padding: var(--s5) var(--s5) var(--s5) 0;
     overflow: hidden auto;
   }
-  .facts header {
+  .card {
+    border-radius: var(--r-lg);
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
+  }
+  .rings {
+    display: grid;
+    gap: var(--s4);
+    padding: var(--s5) var(--s5) var(--s4);
+  }
+  .count {
     display: flex;
-    align-items: center;
     justify-content: space-between;
-    margin: -8px -8px var(--s2) 0;
+    margin: 0 var(--s5);
+    padding: var(--s3) 0 var(--s4);
+    border-top: 1px solid var(--line);
   }
-  h2 {
-    font-size: var(--t-lg);
+  .count span {
+    color: var(--ink-2);
   }
-  .refreshing :global(svg) {
-    animation: turn 900ms linear infinite;
-  }
-  h3 {
+  summary {
     display: flex;
     align-items: center;
-    gap: var(--s2);
-    margin: var(--s5) 0 var(--s1);
-    font-size: var(--t-md);
+    gap: var(--s3);
+    padding: var(--s4);
+    list-style: none;
+    cursor: pointer;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary .tile {
+    flex: none;
+    width: 46px;
+    height: 46px;
+    border-radius: 15px;
+    --tint: var(--scan-soft);
+    --hue: var(--scan);
+  }
+  .tile.no {
+    --tint: var(--amber-soft);
+    --hue: var(--amber-text);
+  }
+  .which {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    line-height: 1.4;
+  }
+  .which small {
+    color: var(--ink-2);
+    font-size: var(--t-sm);
+  }
+  .which small.no {
+    color: var(--amber-text);
+    font-weight: 600;
+  }
+  .turn {
+    color: var(--ink-3);
+    transition: transform var(--slow) var(--ease);
+  }
+  [open] .turn {
+    transform: rotate(180deg);
+  }
+  dl {
+    padding: 0 var(--s4) var(--s3);
+    animation: arrive var(--slow) var(--ease);
   }
   dl > div {
     display: flex;
@@ -219,7 +394,7 @@
     justify-content: space-between;
     gap: var(--s4);
     min-height: 44px;
-    border-bottom: 1px solid var(--line);
+    border-top: 1px solid var(--line);
   }
   dt {
     color: var(--ink-2);
@@ -235,28 +410,6 @@
     font-size: var(--t-xs);
     color: var(--ink-3);
   }
-  dd.low {
-    color: var(--amber-text);
-  }
-  .gauge {
-    display: block;
-    width: 96px;
-    height: 4px;
-    margin-top: 3px;
-    border-radius: 2px;
-    background: var(--line);
-    overflow: hidden;
-  }
-  .gauge b {
-    display: block;
-    height: 100%;
-    background: var(--go);
-    transform-origin: left;
-    transition: transform 500ms var(--ease);
-  }
-  .low .gauge b {
-    background: var(--amber);
-  }
   .link {
     color: var(--go-text);
     font-weight: 600;
@@ -264,26 +417,33 @@
     text-underline-offset: 3px;
     min-height: 44px;
   }
-  .same {
+  .again {
+    justify-self: center;
     display: flex;
+    align-items: center;
     gap: var(--s2);
-    margin-top: var(--s3);
+    min-height: var(--tap);
+    padding: 0 var(--s4);
+    color: var(--ink-3);
     font-size: var(--t-sm);
-    font-weight: 600;
-    color: var(--go-text);
   }
-  .same :global(svg) {
-    flex: none;
-  }
-  .same.no {
-    color: var(--amber-text);
-  }
-  .when {
-    margin-top: var(--s3);
+  .refreshing :global(svg) {
+    animation: turn 900ms linear infinite;
   }
   @keyframes turn {
     to {
       transform: rotate(360deg);
+    }
+  }
+  @keyframes ping {
+    from {
+      transform: scale(1);
+      opacity: 0.6;
+    }
+    70%,
+    to {
+      transform: scale(2.8);
+      opacity: 0;
     }
   }
   @media (max-width: 719.98px) {
@@ -292,33 +452,46 @@
     }
     .stage {
       grid-template-rows: auto;
-      padding: var(--s4) var(--gutter) var(--s5);
+      padding: var(--s4) var(--gutter) var(--s4);
       gap: var(--s4);
+      background-size: 170% 62%;
+      background-position: 50% 12%;
     }
     .machine {
-      width: min(100%, 340px);
+      width: min(80%, 300px);
+      margin-top: var(--s2);
     }
     .say {
       min-height: 0;
     }
     .actions {
-      gap: var(--s2);
+      grid-template-columns: 1fr 1fr;
     }
-    .act {
+    .act.print {
+      grid-column: 1 / 3;
+    }
+    .act.print {
+      min-height: 116px;
+      padding: var(--s4) var(--s5) var(--s4) var(--s4);
+    }
+    .act:not(.print) {
       grid-template-columns: 1fr;
-      justify-items: center;
-      gap: 4px;
-      padding: var(--s4) var(--s1);
-      text-align: center;
+      row-gap: 2px;
     }
-    .act :global(svg) {
+    .act:not(.print) .tile {
       grid-row: auto;
-    }
-    .act span {
-      font-size: 12px;
+      margin-bottom: var(--s2);
     }
     .facts {
-      padding: var(--s5) var(--gutter) var(--s6);
+      padding: 0 var(--gutter) var(--s5);
+    }
+    .rings {
+      grid-template-columns: 1fr 1fr;
+      gap: var(--s2);
+      padding: var(--s4) var(--s4) var(--s3);
+    }
+    .count {
+      margin: 0 var(--s4);
     }
   }
 </style>

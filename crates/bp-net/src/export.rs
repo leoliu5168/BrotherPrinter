@@ -13,8 +13,8 @@ pub fn export(pages: &[ScannedPage], format: ExportFormat, dest: &Path) -> Resul
     if pages.is_empty() {
         return Err(AppError::new(ErrorCode::Internal, "no pages given"));
     }
-    if format == ExportFormat::Pdf {
-        write_whole(dest, |out| pdf(pages, out))?;
+    if format.is_pdf() {
+        write_whole(dest, |out| pdf(pages, format == ExportFormat::PdfSmall, out))?;
         return Ok(vec![dest.to_path_buf()]);
     }
     let mut written = Vec::new();
@@ -101,8 +101,36 @@ fn orientation(head: &[u8]) -> u8 {
     }
 }
 
-/// The JPEG data is embedded as it is; a turned page is turned by the drawing matrix.
-fn pdf<W: Write>(pages: &[ScannedPage], out: &mut Counter<W>) -> std::io::Result<()> {
+/// Good for reading on a screen and for an occasional print.
+const SMALL_DPI: u32 = 150;
+const SMALL_QUALITY: u8 = 65;
+
+/// The page once more with fewer dots. One page at a time is in memory, already reduced while it is
+/// decoded. None: it would not get smaller.
+fn shrink(page: &ScannedPage, jpeg: &Jpeg) -> std::io::Result<Option<(Vec<u8>, u32, u32)>> {
+    let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(File::open(&page.path)?));
+    let bad = |e: jpeg_decoder::Error| invalid(&e.to_string());
+    decoder.read_info().map_err(bad)?;
+    let part = |side: u32| (side * SMALL_DPI).div_ceil(u32::from(page.dpi.max(1))).min(side) as u16;
+    let (width, height) = decoder.scale(part(jpeg.width), part(jpeg.height)).map_err(bad)?;
+    let pixels = decoder.decode().map_err(bad)?;
+    let (color, channels) = match decoder.info().map(|i| i.pixel_format) {
+        Some(jpeg_decoder::PixelFormat::L8) => (jpeg_encoder::ColorType::Luma, 1),
+        Some(jpeg_decoder::PixelFormat::RGB24) => (jpeg_encoder::ColorType::Rgb, 3),
+        _ => return Ok(None),
+    };
+    if pixels.len() < usize::from(width) * usize::from(height) * channels {
+        return Err(invalid("image is cut short"));
+    }
+    let mut small = Vec::new();
+    let encoder = jpeg_encoder::Encoder::new(&mut small, SMALL_QUALITY);
+    encoder.encode(&pixels, width, height, color).map_err(|e| invalid(&e.to_string()))?;
+    Ok(((small.len() as u64) < jpeg.size).then_some((small, u32::from(width), u32::from(height))))
+}
+
+/// The JPEG data is embedded as it is, unless a `small` file is wanted; a turned page is turned by
+/// the drawing matrix.
+fn pdf<W: Write>(pages: &[ScannedPage], small: bool, out: &mut Counter<W>) -> std::io::Result<()> {
     let mut offsets = Vec::new();
     out.write_all(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")?;
     let mut object = |out: &mut Counter<W>, n: usize| {
@@ -119,6 +147,9 @@ fn pdf<W: Write>(pages: &[ScannedPage], out: &mut Counter<W>) -> std::io::Result
         let jpeg = inspect(&page.path)?;
         let points = |px: u32| f64::from(px) * 72.0 / f64::from(page.dpi.max(1));
         let (iw, ih) = (points(jpeg.width), points(jpeg.height));
+        let shrunk = if small { shrink(page, &jpeg)? } else { None };
+        let (px_width, px_height, size) =
+            shrunk.as_ref().map_or((jpeg.width, jpeg.height, jpeg.size), |(data, w, h)| (*w, *h, data.len() as u64));
         // Image space is a unit square with the origin at the bottom left.
         let (w, h, matrix) = match jpeg.orientation {
             6 => (ih, iw, format!("0 {:.3} {ih:.3} 0 0 {iw:.3}", -iw)),
@@ -140,13 +171,16 @@ fn pdf<W: Write>(pages: &[ScannedPage], out: &mut Counter<W>) -> std::io::Result
         writeln!(
             out,
             "<</Type/XObject/Subtype/Image/Width {}/Height {}/BitsPerComponent 8/ColorSpace/{}/Filter/DCTDecode/Length {}>>stream",
-            jpeg.width,
-            jpeg.height,
+            px_width,
+            px_height,
             if jpeg.components == 1 { "DeviceGray" } else { "DeviceRGB" },
-            jpeg.size
+            size
         )?;
-        let copied = std::io::copy(&mut File::open(&page.path)?.take(jpeg.size), out)?;
-        if copied != jpeg.size {
+        let copied = match shrunk {
+            Some((data, ..)) => out.write_all(&data).map(|()| size)?,
+            None => std::io::copy(&mut File::open(&page.path)?.take(size), out)?,
+        };
+        if copied != size {
             return Err(invalid("page changed while it was being saved"));
         }
         out.write_all(b"\nendstream\nendobj\n")?;

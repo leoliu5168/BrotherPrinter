@@ -112,7 +112,8 @@ fn scan(
         let id = if i == 0 { id.clone() } else { format!("{id}-{i}") };
         let path = dir.join(format!("{id}.jpg"));
         let (width, height) = bitmap::to_jpeg(file, &path, req.color, dpi)?;
-        scanned.push(ScannedPage { id, path, width, height, dpi });
+        let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+        scanned.push(ScannedPage { id, path, width, height, dpi, bytes });
     }
     if let Err(e) = link.check() {
         scanned.iter().for_each(|p| _ = std::fs::remove_file(&p.path));

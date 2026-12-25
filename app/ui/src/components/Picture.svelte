@@ -1,11 +1,14 @@
 <!-- An image that is loaded when it comes near the screen and given back when it leaves. -->
 <script lang="ts">
+  import { line } from '../lib/line';
+
   let {
     load,
     key,
     alt,
     onshape,
-  }: { load: () => Promise<Blob>; key: string; alt: string; onshape?: (width: number, height: number) => void } = $props();
+    eager = false,
+  }: { load: () => Promise<Blob>; key: string; alt: string; eager?: boolean; onshape?: (width: number, height: number) => void } = $props();
   let box: HTMLElement;
   let url = $state('');
   let failed = $state(false);
@@ -20,24 +23,30 @@
       if (live) URL.revokeObjectURL(live);
       live = url = '';
     };
-    const seen = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry || entry.isIntersecting === visible) return;
-        visible = entry.isIntersecting;
-        if (!visible) return drop();
-        const mine = ++turn;
-        failed = false;
+    const show = (on: boolean) => {
+      if (on === visible) return;
+      visible = on;
+      if (!on) return drop();
+      const mine = ++turn;
+      failed = false;
+      const wanted = () => mine === turn;
+      line(wanted, () =>
         load().then(
           (blob) => {
-            if (mine === turn) url = live = URL.createObjectURL(blob);
+            if (wanted()) url = live = URL.createObjectURL(blob);
           },
           () => {
-            if (mine === turn) failed = true;
+            if (wanted()) failed = true;
           },
-        );
-      },
-      { rootMargin: '300px' },
-    );
+        ),
+      );
+    };
+    // The page beside the one in view: ready before anybody swipes to it.
+    if (eager) {
+      show(true);
+      return drop;
+    }
+    const seen = new IntersectionObserver(([entry]) => entry && show(entry.isIntersecting), { rootMargin: '300px' });
     seen.observe(box);
     return () => {
       seen.disconnect();

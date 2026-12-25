@@ -54,6 +54,38 @@ pub async fn document_info(path: &Path, password: Option<&str>) -> Result<Docume
     .await
 }
 
+/// The new file is put together in memory; above this a phone would not manage.
+const LARGEST_EXPORT: u64 = 400 << 20;
+
+/// Writes these pages, counted from 1, as a PDF of their own. What was left out is not in it, and
+/// neither is a password. The document itself is only read.
+pub async fn export_pages(path: &Path, password: Option<&str>, pages: &[u32], dest: &Path) -> Result<()> {
+    let (path, password, dest) = (path.to_path_buf(), password.map(str::to_owned), dest.to_path_buf());
+    let wanted: Vec<usize> = pages.iter().map(|p| p.wrapping_sub(1) as usize).collect();
+    contained(move || {
+        let file = |e: std::io::Error| AppError::new(ErrorCode::FileAccess, e.to_string());
+        if std::fs::metadata(&path).map_err(file)?.len() > LARGEST_EXPORT {
+            return Err(AppError::new(ErrorCode::UnsupportedFile, "too large to write a new file from"));
+        }
+        let Document::Pdf(pdf) = Document::open(&path, password.as_deref())? else {
+            return Err(AppError::new(ErrorCode::UnsupportedFile, "a picture has no pages to take out"));
+        };
+        if wanted.is_empty() || wanted.iter().any(|p| *p >= pdf.pages().len()) {
+            return Err(AppError::new(ErrorCode::Internal, "no such page"));
+        }
+        let data = hayro_write::extract_pages_to_pdf(&pdf, &wanted);
+        // Never half a file under the final name.
+        let mut part = dest.file_name().unwrap_or_default().to_os_string();
+        part.push(".part");
+        let part = dest.with_file_name(part);
+        std::fs::write(&part, data).and_then(|()| std::fs::rename(&part, &dest)).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            file(e)
+        })
+    })
+    .await
+}
+
 /// Gray PNG no larger than `max_px` on its long side. `page` is 1-based.
 pub async fn render_preview(path: &Path, password: Option<&str>, page: u32, max_px: u32) -> Result<Vec<u8>> {
     let (path, password) = (path.to_path_buf(), password.map(str::to_owned));
@@ -89,8 +121,8 @@ pub async fn print_document(target: SocketAddr, req: &PrintRequest, password: Op
             let document = Document::open(&path, password.as_deref())?;
             let count = document.page_count();
             let mut pages = options.pages;
-            pages.retain(|p| (1..=count).contains(p));
-            if pages.is_empty() {
+            pages.retain(|p| *p <= count);
+            if pages.iter().all(|p| *p == 0) {
                 pages = (1..=count).collect();
             }
             let placement = match options.fit {
@@ -102,6 +134,7 @@ pub async fn print_document(target: SocketAddr, req: &PrintRequest, password: Op
                 quality: options.quality,
                 copies: options.copies,
                 pages,
+                turned: options.turned,
                 placement,
                 darkness: options.darkness,
                 levels: Levels::DOCUMENT,
@@ -126,6 +159,7 @@ pub async fn print_gray(
         quality: options.quality,
         copies: options.copies,
         pages: vec![1],
+        turned: options.turned,
         placement: Placement::Corner { zoom: f64::from(zoom_percent.clamp(25, 400)) / 100.0 },
         darkness: options.darkness,
         levels: Levels::COPY,

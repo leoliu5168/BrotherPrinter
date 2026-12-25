@@ -40,6 +40,9 @@
 | `refresh_status` | – | –（結果走事件） |
 | `get_network_info` | – | `NetworkInfo` |
 | `document_info` | `{path, password}` | `DocumentInfo`（Office 檔會先轉 PDF，可能要數秒；之後預覽與列印都用回傳的 `path`） |
+| `close_documents` | `{paths}` | –（釋放手機匯入時留下的副本） |
+| `open_saved` | – | –（在檔案總管顯示剛存的檔案） |
+| `export_document` | `{path, pages, name}` | `string \| null`（留下的頁面另存新檔） |
 | `cancel_document` | – | –（取消進行中的 `document_info`） |
 | `document_preview` | `{path, page, maxPx}` | `ArrayBuffer` PNG |
 | `start_print` / `start_scan` / `start_copy` | `{request}` | job id `string` |

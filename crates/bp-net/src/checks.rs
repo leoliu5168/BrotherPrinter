@@ -230,7 +230,14 @@ fn ssid_in_html(html: &str) -> Option<String> {
 // ------------------------------------------------------------------- report ---
 
 /// Everything needed to correct a protocol assumption later. No passwords, no full serial number.
-pub async fn report(ip: IpAddr, ports: Ports, host_ssid: Option<&str>) -> String {
+pub async fn report(ip: IpAddr, ports: Ports, host_ssid: Option<&str>, progress: impl Fn(f32)) -> String {
+    // The answers of the printer, five ports, three talks with the scanner, which take longest.
+    const PARTS: f32 = 1.0 + 5.0 + 3.0 * 4.0;
+    let mut done = 0.0;
+    let mut step = move |parts: f32| {
+        done += parts;
+        progress(done / PARTS);
+    };
     let mut out = String::new();
     let patience = Duration::from_millis(2500);
     let oids = [
@@ -268,19 +275,23 @@ pub async fn report(ip: IpAddr, ports: Ports, host_ssid: Option<&str>) -> String
         }
     }
 
+    step(1.0);
     let _ = writeln!(out, "[ports]");
     for (name, port) in [("raw", ports.raw), ("scan", ports.scan), ("http", ports.http), ("lpr", 515), ("ipp", 631)] {
         let started = Instant::now();
         let open = tcp_open(ip, port, Duration::from_millis(1500)).await;
         let _ = writeln!(out, "{name} {port}: {} ({} ms)", if open { "open" } else { "closed" }, started.elapsed().as_millis());
+        step(1.0);
     }
 
     let _ = writeln!(out, "[scan]");
     // The scanner dislikes quick reconnects.
     tokio::time::sleep(Duration::from_millis(800)).await;
-    for (mode, dpi) in [("CGRAY", "300,300"), ("GRAY64", "300,300"), ("CGRAY", "1200,1200"), ("CGRAY", "600,1200")] {
+    for (mode, dpi) in [("CGRAY", "300,300"), ("GRAY64", "300,300"), ("CGRAY", "1200,1200")] {
         out.push_str(&handshake(ip, ports.scan, mode, dpi).await);
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        // Quick connections one after the other are refused.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        step(4.0);
     }
 
     // Find out where this firmware keeps the network name, without writing any value down.

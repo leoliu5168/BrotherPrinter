@@ -80,8 +80,9 @@ pub async fn network_checks(
 }
 
 /// Plain-text technical dump (SNMP values, port results, scan handshake bytes) for the report.
-pub async fn capture_report(ip: IpAddr, ports: Ports, host_ssid: Option<&str>) -> String {
-    checks::report(ip, ports, host_ssid).await
+/// `progress` hears how much is done, from 0 to 1.
+pub async fn capture_report(ip: IpAddr, ports: Ports, host_ssid: Option<&str>, progress: impl Fn(f32)) -> String {
+    checks::report(ip, ports, host_ssid, progress).await
 }
 
 #[cfg(test)]

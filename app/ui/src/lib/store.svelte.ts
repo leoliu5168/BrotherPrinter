@@ -1,5 +1,6 @@
 // Everything the screens share. Screens read it, the engine's events write it.
-import { SvelteMap } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import type { Batch } from './batches';
 import { connect, type Api } from './api';
 import { toAppError } from './copy';
 import type {
@@ -7,6 +8,7 @@ import type {
   AppInfo,
   CheckId,
   CheckResult,
+  CopySettings,
   DocumentInfo,
   JobUpdate,
   NetworkInfo,
@@ -17,6 +19,7 @@ import type {
   Settings,
   SetupStep,
   SetupStepId,
+  Sides,
 } from './types';
 
 export type Screen = 'home' | 'print' | 'copy' | 'scan' | 'setup' | 'settings';
@@ -34,7 +37,13 @@ export interface OpenDoc {
   /** For the next attempt only; the engine remembers one that fits. */
   password: string | null;
   wrongPassword: boolean;
+  /** The password window is open for it, also while a password is being tried. */
+  asking: boolean;
   since: number;
+  /** It needed a password, so a copy without one can be of use. */
+  unlocked: boolean;
+  /** Pages the user has taken out of this print. The file itself stays as it is. */
+  removed: number[];
   info: DocumentInfo | null;
   error: AppError | null;
 }
@@ -71,9 +80,32 @@ class Store {
   docs = $state<OpenDoc[]>([]);
   current = $state(0);
   options = $state<PrintOptions>(defaultOptions());
+  /** For printing documents. Never remembered: one side unless asked for. */
+  sides = $state<Sides>('one');
   pages = $state<ScannedPage[]>([]);
   /** Resolution asked for with the latest scan. */
   askedDpi = 0;
+  /** Pages that have been saved or shared as they are. */
+  kept = new SvelteSet<string>();
+  /** Printing on both sides, one stack after the other: what is left. */
+  batch = $state<{
+    left: Batch[];
+    /** What has gone out so far, and the jobs of the latest portion. */
+    sent: Batch[];
+    jobs: string[];
+    failed: boolean;
+    /** Shows how the paper goes back. */
+    ask: boolean;
+  } | null>(null);
+  /** A two-sided copy: the step that runs, or that waits for the user. */
+  copying = $state<{
+    step: 'front' | 'back' | 'finish';
+    job: string | null;
+    failed: boolean;
+    ask: boolean;
+    request: CopySettings;
+    over: 'long' | 'short';
+  } | null>(null);
   /** Bumped when a page's picture changes under the same id. */
   revision = new SvelteMap<string, number>();
 
@@ -88,7 +120,9 @@ class Store {
   dragging = $state(false);
   /** Android: whether other apps can print through us. undefined = not asked yet. */
   printService = $state<boolean | null | undefined>(undefined);
-  notice = $state<{ text: string; error: AppError | null } | null>(null);
+  notice = $state<{ text: string; error: AppError | null; place: boolean } | null>(null);
+  /** The report: how far it is while it is written, then where it lies. */
+  report = $state<{ progress: number; place: string | null } | null>(null);
   now = $state(Date.now());
 
   printer = $derived(this.settings.printer);
@@ -124,6 +158,9 @@ class Store {
       this.checkedAt = Date.now();
     });
     api.on('setup-step', (s) => this.steps.set(s.id, s));
+    api.on('report-progress', (part) => {
+      if (this.report && this.report.place === null) this.report.progress = Math.max(this.report.progress, part);
+    });
     api.on('open-file', (e) => this.open(e.paths));
     api.on('drag-hover', (over) => (this.dragging = over));
     [this.info, this.settings] = await Promise.all([api.appInfo(), api.getSettings()]);
@@ -144,10 +181,11 @@ class Store {
     this.choosing = false;
   }
 
-  tell(text: string, error: AppError | null = null) {
+  /** place: the text says where something was saved, and a tap leads there. */
+  tell(text: string, error: AppError | null = null, place = false) {
     clearTimeout(this.#noticeTimer);
-    this.notice = { text, error };
-    this.#noticeTimer = window.setTimeout(() => (this.notice = null), error ? 9000 : 4500);
+    this.notice = { text, error, place };
+    this.#noticeTimer = window.setTimeout(() => (this.notice = null), error || place ? 9000 : 4500);
   }
 
   /** Runs something that may fail and says so in plain words. */
@@ -166,8 +204,12 @@ class Store {
     const old = this.jobs[at];
     const view: JobView = { ...update, since: old?.phase === update.phase ? old.since : Date.now() };
     if (at >= 0) this.jobs[at] = view;
-    else this.jobs.push(view);
+    else {
+      // An old failure must not come back once the next job is through.
+      this.jobs = [...this.jobs.filter((j) => !isFinal(j)), view];
+    }
     if (isFinal(update)) {
+      this.#settle(update);
       if (update.kind === 'scan' && update.scanned.length) {
         this.pages.push(...update.scanned);
         const dpi = update.scanned[0]!.dpi;
@@ -233,7 +275,10 @@ class Store {
         state: 'opening',
         password: null,
         wrongPassword: false,
+        asking: false,
         since: Date.now(),
+        unlocked: false,
+        removed: [],
         info: null,
         error: null,
       }),
@@ -259,13 +304,17 @@ class Store {
         doc.info = info;
         doc.name = info.title;
         doc.state = 'ready';
+        doc.unlocked = doc.asking;
+        doc.asking = false;
       } catch (e) {
         doc.error = toAppError(e);
         doc.state = 'failed';
+        doc.asking = false;
         if (doc.error.code === 'cancelled') this.close(doc);
         // We can open a protected PDF ourselves; a protected Office file only Office can.
         if (doc.error.code === 'passwordProtected' && /\.pdf$/i.test(doc.path)) {
           doc.state = 'locked';
+          doc.asking = true;
           doc.wrongPassword = doc.password !== null;
         }
       }
@@ -280,12 +329,143 @@ class Store {
     void this.#load();
   }
 
+  /** Works without any printer. 報告.docx -> 報告_PrinterModify.pdf */
+  exporting = $state(false);
+  async exportDoc(doc: OpenDoc) {
+    if (!doc.info || this.exporting) return;
+    this.exporting = true;
+    const gone = new Set(doc.removed);
+    const pages = Array.from({ length: doc.info.pages }, (_, i) => i + 1).filter((p) => !gone.has(p));
+    const name = `${doc.name.replace(/\.[a-z0-9]{1,5}$/i, '')}_PrinterModify`;
+    const place = await this.run(this.api.exportDocument(doc.info.path, pages, name));
+    this.exporting = false;
+    if (place) this.tell(`已存到 ${place}`, null, true);
+  }
+
   close(doc: OpenDoc) {
     const at = this.docs.indexOf(doc);
     if (at < 0) return;
     if (doc.state === 'opening') void this.api.cancelDocument();
     this.docs.splice(at, 1);
+    void this.api.closeDocuments([doc.path]).catch(() => {});
     if (this.current >= at && this.current > 0) this.current--;
+  }
+
+  /** All documents at once. The files themselves stay, and jobs that were sent go on. */
+  clearDocs() {
+    if (this.docs.some((d) => d.state === 'opening')) void this.api.cancelDocument();
+    void this.api.closeDocuments(this.docs.map((d) => d.path)).catch(() => {});
+    this.docs = [];
+    this.current = 0;
+    this.batch = null;
+  }
+
+  // ----------------------------------------------------------- both sides ---
+
+  startBatch(left: Batch[]) {
+    this.batch = { left, sent: [], jobs: [], failed: false, ask: false };
+  }
+  batchSent(jobs: string[]) {
+    const b = this.batch;
+    if (!b) return;
+    const portion = b.left.shift()!;
+    b.sent.push(portion);
+    Object.assign(b, { jobs, failed: false, ask: false });
+    // The second side stays until it is on the paper: it may have to be printed again.
+    if (!b.left.length && !portion.reload) this.batch = null;
+    else this.jobs.filter((j) => isFinal(j)).forEach((j) => this.#settle(j));
+  }
+  /** After a jam: both sides of that stack again, on new paper. */
+  redoBatch() {
+    const b = this.batch;
+    if (!b) return;
+    b.left.unshift(...b.sent.splice(b.sent.at(-1)?.reload ? -2 : -1));
+    Object.assign(b, { jobs: [], failed: false });
+  }
+
+  async startCopy(request: CopySettings, sides: Sides) {
+    if (sides === 'one') return void (await this.run(this.api.startCopy({ ...request, side: 'single', turned: false })));
+    this.copying = { step: 'front', job: null, failed: false, ask: false, request, over: sides };
+    await this.copyStep();
+  }
+  async copyStep() {
+    const c = this.copying;
+    if (!c || c.job) return;
+    c.ask = false;
+    const request = { ...$state.snapshot(c.request), side: c.step, turned: c.step === 'back' && c.over === 'long' };
+    const id = await this.run(this.api.startCopy(request));
+    if (this.copying !== c) return;
+    if (!id) {
+      if (c.step === 'front') this.copying = null;
+      else c.failed = true;
+      return;
+    }
+    Object.assign(c, { job: id, failed: false });
+    // It may have been quicker than its own number.
+    const known = this.jobs.find((j) => j.id === id);
+    if (known && isFinal(known)) this.#settle(known);
+  }
+
+  /** A job is over: what does the user have to do now? */
+  #settle(j: JobUpdate) {
+    const well = j.phase === 'done';
+    const b = this.batch;
+    if (b?.jobs.includes(j.id)) {
+      if (!well) b.failed = true;
+      else if (b.left[0]?.reload) b.ask = true;
+      else if (!b.left.length) this.batch = null;
+    }
+    const c = this.copying;
+    if (c?.job === j.id) {
+      c.job = null;
+      if (!well) {
+        // Without a front there is nothing to go on with.
+        if (c.step === 'front') this.copying = null;
+        else c.failed = true;
+      } else if (c.step === 'finish') this.copying = null;
+      else Object.assign(c, { step: c.step === 'front' ? 'back' : 'finish', ask: true });
+    }
+  }
+
+  // -------------------------------------------------------- scanned pages ---
+
+  /** Pages that are neither saved nor shared yet. */
+  unsaved = $derived(this.pages.filter((p) => !this.kept.has(p.id)).length);
+
+  /** Taken out by the user, with the place where each was. They come back until everything is cleared. */
+  dropped = $state<{ page: ScannedPage; at: number }[]>([]);
+  dropPages(ids: string[]) {
+    const gone = new Set(ids);
+    // From the end, so that each place counts what was still there.
+    for (let i = this.pages.length - 1; i >= 0; i--) {
+      if (gone.has(this.pages[i]!.id)) this.dropped.push({ page: this.pages.splice(i, 1)[0]!, at: i });
+    }
+  }
+  restorePages() {
+    for (const { page, at } of this.dropped.splice(0).reverse()) this.pages.splice(Math.min(at, this.pages.length), 0, page);
+  }
+
+  async clearPages() {
+    const ids = [...this.pages, ...this.dropped.map((d) => d.page)].map((p) => p.id);
+    this.pages = [];
+    this.dropped = [];
+    this.kept.clear();
+    for (const id of ids) await this.api.deletePage(id).catch(() => {});
+  }
+
+  // --------------------------------------------------------------- dialogs ---
+
+  /** Height of the page while something floats above it; the keyboard must not squeeze it. */
+  held = $state(0);
+  #holders = 0;
+  #letGo = 0;
+  hold() {
+    clearTimeout(this.#letGo);
+    if (this.#holders++ === 0 && !this.held) this.held = document.querySelector('.frame')?.clientHeight ?? 0;
+  }
+  release() {
+    // The keyboard takes a moment to leave.
+    if (--this.#holders === 0) this.#letGo = window.setTimeout(() => (this.held = 0), 450);
   }
 
   // ---------------------------------------------------------- diagnostics ---
@@ -295,6 +475,13 @@ class Store {
     this.go('settings');
     this.showChecks++;
     this.check();
+  }
+
+  async exportReport() {
+    if (this.report && this.report.place === null) return;
+    this.report = { progress: 0, place: null };
+    const place = await this.run(this.api.exportReport());
+    this.report = place ? { progress: 1, place } : null;
   }
 
   check() {

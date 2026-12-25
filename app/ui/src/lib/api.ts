@@ -28,6 +28,8 @@ export interface Events {
   check: CheckResult;
   'checks-done': null;
   'setup-step': SetupStep;
+  /** From 0 to 1. */
+  'report-progress': number;
   /** Dropped on the window, shared from another app, or given on the command line. */
   'open-file': { paths: string[] };
   /** Files hover over the window. */
@@ -69,6 +71,12 @@ export interface Api {
   pickDriver(): Promise<string | null>;
   openDriverPage(): Promise<void>;
   exportReport(): Promise<string | null>;
+  /** Shows the file that was saved last in its folder. */
+  openSaved(): Promise<void>;
+  /** These pages as a new PDF; null when the user backs out. */
+  exportDocument(path: string, pages: number[], name: string): Promise<string | null>;
+  /** They are put away: copies that were made of them can go. */
+  closeDocuments(paths: string[]): Promise<void>;
   /** Android: can other apps print through us? null when the system does not say. */
   printServiceEnabled(): Promise<boolean | null>;
   openPrintServiceSettings(): Promise<void>;

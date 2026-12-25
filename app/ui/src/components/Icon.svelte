@@ -24,6 +24,7 @@
     lock: 'M6.5 11h11v8.5h-11zM9 11V8a3 3 0 0 1 6 0v3M12 14.5v1.8',
     ok: 'm5.5 12.5 4.5 4.5 8.5-10',
     warn: 'M12 5 3.5 19.500h17zM12 10.500v4M12 17h.01',
+    grid: 'M5 5h5.500v5.500H5zM13.500 5H19v5.500h-5.500zM5 13.500h5.500V19H5zM13.500 13.500H19V19h-5.500z',
     search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM15.5 15.5 20 20',
   } as const;
   export type IconName = keyof typeof paths;

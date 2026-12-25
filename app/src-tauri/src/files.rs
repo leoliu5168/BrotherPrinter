@@ -54,7 +54,7 @@ pub fn from_arguments(args: impl IntoIterator<Item = impl AsRef<Path>>, cwd: &Pa
 
 pub fn extension(format: ExportFormat) -> &'static str {
     match format {
-        ExportFormat::Pdf => "pdf",
+        ExportFormat::Pdf | ExportFormat::PdfSmall => "pdf",
         ExportFormat::Jpg => "jpg",
         ExportFormat::Png => "png",
     }
@@ -87,6 +87,20 @@ pub fn free_for_numbering(dest: &Path, count: usize) -> PathBuf {
     let mut stems = std::iter::once(stem.clone()).chain((2..1000).map(|n| format!("{stem} ({n})")));
     let free = stems.find(|s| !taken(s)).unwrap_or(stem);
     dest.with_file_name(format!("{free}.{ext}"))
+}
+
+/// As in the plugin's Incoming.kt.
+const INCOMING: &str = "incoming";
+
+/// The phone's file chooser and share sheet hand out streams, so the plugin keeps a copy of each file
+/// in a folder of its own here. Once the user has put the document away it only takes up space.
+/// Files that lie elsewhere belong to the user and stay.
+pub fn drop_copy(cache: &Path, path: &Path) {
+    let (Ok(cache), Ok(path)) = (cache.canonicalize(), path.canonicalize()) else { return };
+    let ours = path.strip_prefix(cache.join(INCOMING)).ok().and_then(|p| p.components().next());
+    if let Some(folder) = ours {
+        let _ = std::fs::remove_dir_all(cache.join(INCOMING).join(folder));
+    }
 }
 
 /// Exports on their way to another program or to the phone's Downloads.
@@ -122,6 +136,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn only_our_own_copies_are_dropped() {
+        let dir = folder("drop");
+        let cache = dir.join("cache");
+        for name in ["cache/incoming/a-1/big.pdf", "cache/incoming/a-2/other.pdf", "cache/scans/page.jpg", "home/big.pdf"] {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        drop_copy(&cache, &cache.join("incoming/a-1/big.pdf"));
+        for kept in ["home/big.pdf", "cache/scans/page.jpg", "cache/incoming", "cache/incoming/a-1/../../../home/big.pdf"] {
+            drop_copy(&cache, &dir.join(kept));
+        }
+        assert!(!cache.join("incoming/a-1").exists());
+        for kept in ["cache/incoming/a-2/other.pdf", "cache/scans/page.jpg", "home/big.pdf"] {
+            assert!(dir.join(kept).exists(), "{kept}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

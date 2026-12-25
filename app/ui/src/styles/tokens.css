@@ -6,16 +6,20 @@
  *   lamp  - the lime Wi-Fi lamp        -> tiny "alive" marks on black only
  * Amber and red are reserved for "look at this" and "stopped".
  *
+ * Each of the three things the machine does has a colour of its own, used for its picture and tile
+ * and never for text or state: print - go green, copy - warm orange, scan - glass blue.
+ *
  * Rhythm: 8 px (--s1 is the half step). Motion: 120 / 180 / 240 ms, transform and opacity only.
  */
 :root {
   color-scheme: light;
 
   /* surfaces */
-  --ground: #e4e8e7;
-  --body: #f6f7f6;
+  --ground: #eef2f0;
+  --body: #f8faf9;
   --paper: #ffffff;
   --field: #ffffff;
+  --sunk: rgb(22 30 30 / 7%);
   --hover: rgb(22 30 30 / 6%);
   --line: rgb(22 30 30 / 13%);
   --line-strong: rgb(22 30 30 / 46%);
@@ -38,6 +42,15 @@
   --go-ink: #ffffff;
   --go-text: #0a6e45;
   --go-soft: #d5eadf;
+  --go-2: #129563;
+
+  /* the three things it does */
+  --print: #0c8a57;
+  --print-soft: #d8f1e4;
+  --copy: #d4680f;
+  --copy-soft: #fde6d0;
+  --scan: #1673c4;
+  --scan-soft: #d9eafa;
 
   /* semantics */
   --lamp: #a4ea43;
@@ -91,13 +104,15 @@
   --s7: 48px;
 
   /* shape */
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 16px;
+  --r-sm: 8px;
+  --r-md: 13px;
+  --r-lg: 22px;
   --tap: 44px;
 
   /* depth: only things that really float have a shadow */
   --shadow-page: 0 1px 2px rgb(20 30 30 / 18%), 0 10px 28px rgb(20 30 30 / 14%);
+  --shadow-card: 0 1px 2px rgb(20 30 30 / 7%), 0 6px 20px rgb(20 30 30 / 7%);
+  --shadow-go: 0 6px 18px rgb(10 117 73 / 28%);
   --shadow-float: 0 2px 6px rgb(20 30 30 / 16%), 0 16px 48px rgb(20 30 30 / 22%);
 
   /* motion */
@@ -105,9 +120,11 @@
   --mid: 180ms;
   --slow: 240ms;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  /* a little past the goal and back */
+  --spring: cubic-bezier(0.3, 1.45, 0.5, 1);
 
   /* frame */
-  --rail: 88px;
+  --rail: 100px;
   --strip: 56px;
   --tabs: 0px;
   --safe-t: env(safe-area-inset-top, 0px);
@@ -118,10 +135,11 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --ground: #161a1b;
-  --body: #1d2223;
-  --paper: #272d2e;
-  --field: #171b1c;
+  --ground: #111516;
+  --body: #15191a;
+  --paper: #1f2526;
+  --field: #181d1e;
+  --sunk: rgb(255 255 255 / 7%);
   --hover: rgb(255 255 255 / 7%);
   --line: rgb(255 255 255 / 12%);
   --line-strong: rgb(255 255 255 / 42%);
@@ -139,6 +157,14 @@
   --go-ink: #04200f;
   --go-text: #62d29e;
   --go-soft: #1b3d2e;
+  --go-2: #62d8a2;
+
+  --print: #4fd097;
+  --print-soft: #173c2d;
+  --copy: #ffa45c;
+  --copy-soft: #46290f;
+  --scan: #6db8ff;
+  --scan-soft: #16344f;
 
   --amber: #f0a934;
   --amber-text: #f5bd62;
@@ -164,6 +190,8 @@
   --m-shadow: rgb(0 0 0 / 55%);
 
   --shadow-page: 0 1px 2px rgb(0 0 0 / 50%), 0 10px 28px rgb(0 0 0 / 38%);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 30%), 0 6px 20px rgb(0 0 0 / 22%);
+  --shadow-go: 0 6px 18px rgb(20 120 80 / 30%);
   --shadow-float: 0 2px 6px rgb(0 0 0 / 50%), 0 16px 48px rgb(0 0 0 / 56%);
 }
 
@@ -175,6 +203,26 @@
     --tap: 48px;
     --gutter: 20px;
     --rail: 0px;
-    --tabs: 60px;
+    --tabs: 66px;
   }
+}
+
+/* Larger letters, for tired eyes. Everything that holds text grows with them. */
+:root[data-size='large'] {
+  --t-xs: 14px;
+  --t-sm: 16px;
+  --t-md: 18px;
+  --t-lg: 20px;
+  --t-xl: 24px;
+  --t-2xl: 31px;
+  --tap: 52px;
+}
+:root[data-size='huge'] {
+  --t-xs: 16px;
+  --t-sm: 18px;
+  --t-md: 20px;
+  --t-lg: 23px;
+  --t-xl: 27px;
+  --t-2xl: 35px;
+  --tap: 58px;
 }

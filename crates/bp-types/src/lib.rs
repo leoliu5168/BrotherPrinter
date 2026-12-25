@@ -204,9 +204,13 @@ pub struct PrintOptions {
     pub quality: PrintQuality,
     pub copies: u16,
     pub fit: FitMode,
-    /// 1-based page numbers in print order; empty means all.
+    /// 1-based page numbers in print order; empty means all, 0 is an empty side.
     #[serde(default)]
     pub pages: Vec<u32>,
+    /// Upside down: the back of a sheet that is turned over its long edge. The machine has no
+    /// duplex unit; the user puts the stack back as it came out.
+    #[serde(default)]
+    pub turned: bool,
     /// -50..=50; positive prints darker.
     #[serde(default)]
     pub darkness: i8,
@@ -293,14 +297,26 @@ pub struct ScannedPage {
     pub width: u32,
     pub height: u32,
     pub dpi: u16,
+    /// Size of the file, so that the page can tell how large the document will be.
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExportFormat {
     Pdf,
+    /// Chosen by the page for sending when the file would be too large for mail and messengers:
+    /// 150 dpi and stronger compression, about a tenth of the size.
+    PdfSmall,
     Jpg,
     Png,
+}
+
+impl ExportFormat {
+    /// All pages in one file.
+    pub fn is_pdf(self) -> bool {
+        matches!(self, Self::Pdf | Self::PdfSmall)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,6 +328,26 @@ pub struct CopyRequest {
     pub darkness: i8,
     /// 25..=400
     pub zoom_percent: u16,
+    #[serde(default)]
+    pub side: CopySide,
+    /// As in [`PrintOptions`], for the back.
+    #[serde(default)]
+    pub turned: bool,
+}
+
+/// Copying both sides takes three steps, between which the user turns the original and then puts
+/// the paper back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CopySide {
+    #[default]
+    Single,
+    /// Scan the front and keep it.
+    Front,
+    /// Scan the back and print it.
+    Back,
+    /// Print the front that was kept.
+    Finish,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

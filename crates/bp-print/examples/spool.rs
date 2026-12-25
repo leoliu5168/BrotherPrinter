@@ -30,7 +30,8 @@ async fn main() {
         (bytes, started.elapsed())
     });
     let (ctx, _progress) = JobCtx::new();
-    let options = PrintOptions { paper: PaperSize::A4, quality, copies: 1, fit: FitMode::Fit, pages: vec![], darkness: 0 };
+    let options =
+        PrintOptions { paper: PaperSize::A4, quality, copies: 1, fit: FitMode::Fit, pages: vec![], turned: false, darkness: 0 };
     let request = PrintRequest { path: args[1].clone().into(), title: "spool".into(), options };
     let started = std::time::Instant::now();
     let result = bp_print::print_document(target, &request, None, &ctx).await;

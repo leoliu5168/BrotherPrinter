@@ -2,6 +2,7 @@
   import Icon from '../components/Icon.svelte';
   import Segments from '../components/Segments.svelte';
   import { themeCopy } from '../lib/copy';
+  import { size, sizeCopy, type TextSize } from '../lib/size.svelte';
   import { app } from '../lib/store.svelte';
   import type { Theme } from '../lib/types';
   import Check from './Check.svelte';
@@ -20,91 +21,140 @@
 <div class="page scroll">
   <h1>設定</h1>
 
-  <section>
-    <h2>印表機</h2>
-    <div class="printer">
-      <Icon name="print" size={28} />
-      <span><strong>{app.printer?.name ?? '還沒選擇'}</strong><small class="num">{app.printer?.ip ?? ''}</small></span>
-      <button class="btn btn-line" onclick={() => app.choose()}>換一台</button>
+  <section class="card">
+    <div class="row">
+      <Icon name="print" size={26} />
+      <span class="grow"><strong>{app.printer?.name ?? '還沒選擇印表機'}</strong><small class="num">{app.printer?.ip ?? ''}</small></span>
+      <button class="btn btn-line" onclick={() => app.choose()}>{app.printer ? '換一台' : '選擇'}</button>
     </div>
-    <dl>
-      {#if app.printer?.serial}<div><dt>序號</dt><dd class="num selectable">{app.printer.serial}</dd></div>{/if}
-      {#if app.printer?.mac}<div><dt>MAC 位址</dt><dd class="num selectable">{app.printer.mac}</dd></div>{/if}
-      {#if app.status?.firmware}<div><dt>韌體版本</dt><dd class="num">{app.status.firmware}</dd></div>{/if}
-    </dl>
+    {#if app.printer}
+      <details>
+        <summary>詳細資料</summary>
+        <dl>
+          {#if app.printer.serial}<div><dt>序號</dt><dd class="num selectable">{app.printer.serial}</dd></div>{/if}
+          {#if app.printer.mac}<div><dt>MAC 位址</dt><dd class="num selectable">{app.printer.mac}</dd></div>{/if}
+          {#if app.status?.firmware}<div><dt>韌體版本</dt><dd class="num">{app.status.firmware}</dd></div>{/if}
+        </dl>
+      </details>
+    {/if}
   </section>
-
-  {#if app.android}
-    <section>
-      <h2>從其他 App 列印</h2>
-      {#if app.printService === true}
-        <p>已開啟。在 Word、PowerPoint、相簿或瀏覽器按「列印」，選擇「{app.printer?.name ?? '你的印表機'}」就能印。</p>
-      {:else}
-        <p>開啟後，在 Word、PowerPoint、相簿或瀏覽器按「列印」就能選到這台印表機，版面和原本的 App 完全一樣。</p>
-        <button class="btn btn-go service" onclick={() => app.run(app.api.openPrintServiceSettings())}>{app.printService === false ? '到系統設定開啟 SwiftPrint' : '檢查系統的列印設定'}</button>
-      {/if}
-    </section>
-  {/if}
 
   <Check />
 
-  <section>
-    <h2>外觀</h2>
-    <Segments label="顏色" options={Object.entries(themeCopy).map(([value, title]) => ({ value: value as Theme, title }))} bind:value={theme.value} />
+  <section class="card">
+    {#if app.android && app.printService === false}
+      <div class="row">
+        <Icon name="warn" size={26} />
+        <span class="grow"><strong>其他 App 選不到這台印表機</strong><small>手機把列印服務關掉了</small></span>
+        <button class="btn btn-go" onclick={() => app.run(app.api.openPrintServiceSettings())}>開啟</button>
+      </div>
+    {/if}
+    <div class="theme">
+      <Segments label="文字大小" options={Object.entries(sizeCopy).map(([value, title]) => ({ value: value as TextSize, title }))} bind:value={() => size.value, (v) => size.set(v)} />
+    </div>
+    <div class="theme">
+      <Segments label="外觀" options={Object.entries(themeCopy).map(([value, title]) => ({ value: value as Theme, title }))} bind:value={theme.value} />
+    </div>
   </section>
 
-  <section>
-    <h2>關於</h2>
-    <p>SwiftPrint 印表助手 <span class="num">{app.info.version}</span></p>
-    <p class="small muted">
-      自由軟體，以 GPL-3.0-or-later 授權。列印編碼改寫自 brlaser（Peter De Wachter）。與 Brother Industries 沒有關係，Brother 是該公司的商標。
-    </p>
-  </section>
+  <details class="about">
+    <summary>SwiftPrint {app.info.version}</summary>
+    <p class="small muted">自由軟體，GPL-3.0-or-later。列印編碼改寫自 brlaser（Peter De Wachter）。與 Brother Industries 沒有關係。</p>
+  </details>
 </div>
 
 <style>
   .page {
     height: 100%;
-    padding: var(--s6) max(var(--gutter), calc((100% - 720px) / 2));
+    padding: var(--s5) max(var(--gutter), calc((100% - 640px) / 2)) var(--s6);
+  }
+  .page > :global(* + *) {
+    margin-top: var(--s4);
   }
   h1 {
     font-size: var(--t-2xl);
   }
-  section {
-    padding: var(--s5) 0;
-    border-bottom: 1px solid var(--line);
+  .page :global(.card) {
+    padding: var(--s1) var(--s4);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--paper);
   }
-  section:last-child {
-    border: 0;
-  }
-  h2 {
-    font-size: var(--t-lg);
-    margin-bottom: var(--s3);
-  }
-  .printer {
+  .page :global(.card > .row) {
     display: flex;
     align-items: center;
     gap: var(--s4);
-    margin-bottom: var(--s2);
+    min-height: 68px;
+    padding: var(--s2) 0;
   }
-  .printer span {
+  .page :global(.card > .row + .row),
+  .theme {
+    border-top: 1px solid var(--line);
+  }
+  .theme:first-child {
+    border: 0;
+  }
+  .page :global(.card > .row > svg) {
+    flex: none;
+    color: var(--go-text);
+  }
+  .page :global(.grow) {
     flex: 1;
     min-width: 0;
     display: grid;
+    line-height: 1.4;
   }
-  .service {
-    margin-top: var(--s3);
+  .page :global(.card > .row > .btn) {
+    flex: none;
   }
-  small {
+  .page :global(small) {
     color: var(--ink-2);
+    font-size: var(--t-sm);
+  }
+  .theme {
+    padding: var(--s3) 0 var(--s4);
+  }
+  summary {
+    min-height: var(--tap);
+    display: flex;
+    align-items: center;
+    color: var(--ink-2);
+    font-size: var(--t-sm);
+    cursor: pointer;
+  }
+  summary::after {
+    content: '';
+    width: 7px;
+    height: 7px;
+    margin: -3px 0 0 8px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  details[open] > summary::after {
+    margin-top: 4px;
+    transform: rotate(225deg);
+  }
+  .card details {
+    border-top: 1px solid var(--line);
+  }
+  dl {
+    padding-bottom: var(--s2);
   }
   dl > div {
     display: flex;
     justify-content: space-between;
     gap: var(--s4);
-    padding: var(--s2) 0;
+    padding: var(--s1) 0;
+    font-size: var(--t-sm);
   }
   dt {
     color: var(--ink-2);
+  }
+  .about {
+    text-align: center;
+  }
+  .about summary {
+    justify-content: center;
   }
 </style>

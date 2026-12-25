@@ -22,11 +22,11 @@
   const failed = $derived(results.filter((c) => c.outcome === 'fail'));
   const warned = $derived(results.filter((c) => c.outcome === 'warn'));
   const verdict = $derived.by(() => {
-    if (app.checking) return { title: '正在檢查', hint: '全部看完大約 5 秒。' };
-    if (!done) return { title: '哪裡不對勁？', hint: '按一下，從網路、印表機到系統設定一次看完，找到問題就能直接修。' };
-    if (failed.length) return { title: `找到 ${failed.length} 個問題`, hint: '從最上面的開始處理，修好後會自動再檢查一次。' };
-    if (warned.length) return { title: '可以使用，有地方要留意', hint: '下面標成黃色的項目不影響列印。' };
-    return { title: '一切正常', hint: '印表機可以直接使用。' };
+    if (app.checking) return { title: '正在檢查', hint: '大約 5 秒' };
+    if (!done) return { title: '診斷', hint: '檢查網路、印表機和系統設定' };
+    if (failed.length) return { title: `找到 ${failed.length} 個問題`, hint: '從最上面的開始處理' };
+    if (warned.length) return { title: '可以使用，有地方要留意', hint: '黃色項目不影響列印' };
+    return { title: '一切正常', hint: '印表機可以直接使用' };
   });
 
   async function fix(c: CheckResult) {
@@ -42,21 +42,18 @@
       await app.run(Promise.reject(e));
     }
   }
-  async function report() {
-    const place = await app.run(app.api.exportReport());
-    if (place) app.tell(`報告已存到 ${place}`);
-  }
+  const report = $derived(app.report);
 </script>
 
-<section bind:this={place} id="checks">
-  <h2>診斷</h2>
-  <header>
-    <div aria-live="polite">
-      <strong class={['verdict', { bad: done && failed.length > 0 }]}>{verdict.title}</strong>
-      <p class="muted">{verdict.hint}</p>
-    </div>
-    <button class="btn btn-go" data-act="start-check" disabled={app.checking} onclick={() => app.check()}>{app.checking ? '檢查中' : done ? '再檢查一次' : '開始檢查'}</button>
-  </header>
+<section bind:this={place} id="checks" class="card">
+  <div class="row">
+    <Icon name="check" size={26} />
+    <span class="grow" aria-live="polite">
+      <strong class={{ bad: done && failed.length > 0 }}>{verdict.title}</strong>
+      <small>{verdict.hint}</small>
+    </span>
+    <button class="btn btn-go" data-act="start-check" disabled={app.checking} onclick={() => app.check()}>{app.checking ? '檢查中' : done ? '再檢查' : '開始'}</button>
+  </div>
 
   {#if app.checking || app.checks.size}
   <ol>
@@ -80,42 +77,62 @@
   </ol>
   {/if}
 
-  <footer>
-    <div>
-      <strong>還是不行？</strong>
-      <p class="small muted">匯出技術報告給開發者看。裡面有印表機型號、連線結果和網路名稱，不含密碼和你的文件。</p>
-    </div>
-    <button class="btn btn-line" onclick={report}><Icon name="save" size={20} />匯出報告</button>
-  </footer>
+  <div class="row">
+    <Icon name="save" size={26} />
+    <span class="grow">
+      <strong>匯出報告</strong>
+      {#if report?.place}
+        <button class="place" data-act="open-report" onclick={() => app.run(app.api.openSaved())}>{report.place}</button>
+      {:else if report}
+        <span class="meter" role="progressbar" aria-label="匯出報告" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(report.progress * 100)}>
+          <i style:transform="scaleX({Math.max(0.03, report.progress)})"></i>
+        </span>
+      {:else}
+        <small>查問題用，不含密碼和文件</small>
+      {/if}
+    </span>
+    {#if report?.place}
+      <button class="btn btn-go" onclick={() => app.run(app.api.openSaved())}>開啟</button>
+    {:else}
+      <button class="btn btn-line" data-act="export-report" disabled={!!report} onclick={() => app.exportReport()}>{report ? `${Math.round(report.progress * 100)}%` : '匯出'}</button>
+    {/if}
+  </div>
 </section>
 
 <style>
   section {
-    padding: var(--s5) 0;
-    border-bottom: 1px solid var(--line);
-    scroll-margin-top: 0;
-  }
-  h2 {
-    font-size: var(--t-lg);
-    margin-bottom: var(--s2);
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s5);
-  }
-  .verdict {
-    font-size: var(--t-lg);
+    scroll-margin-top: var(--s4);
   }
   ol {
-    margin-top: var(--s3);
+    border-top: 1px solid var(--line);
   }
   .bad {
     color: var(--red-text);
   }
-  header .btn {
-    flex: none;
+  .meter {
+    height: 6px;
+    margin: 9px 0 6px;
+    border-radius: 3px;
+    background: var(--go-soft);
+    overflow: hidden;
+  }
+  .meter i {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--go);
+    transform-origin: left;
+    /* The slowest step takes about two seconds: glide there. */
+    transition: transform 1.6s cubic-bezier(0.2, 0.6, 0.4, 1);
+  }
+  .place {
+    text-align: left;
+    color: var(--go-text);
+    font-size: var(--t-sm);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    line-height: 1.45;
+    word-break: break-all;
   }
   li {
     display: flex;
@@ -124,6 +141,9 @@
     min-height: 60px;
     padding: var(--s2) 0;
     border-bottom: 1px solid var(--line);
+  }
+  li:last-child {
+    border: 0;
   }
   .mark {
     flex: none;
@@ -176,28 +196,12 @@
     color: var(--ink-2);
     font-size: var(--t-sm);
   }
-  footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s4);
-    margin-top: var(--s4);
-  }
-  footer .btn {
-    flex: none;
-  }
   @keyframes spin {
     to {
       transform: rotate(360deg);
     }
   }
   @media (max-width: 719.98px) {
-    header {
-      display: grid;
-    }
-    footer {
-      display: grid;
-    }
     li .btn {
       padding: 0 var(--s3);
       white-space: normal;

@@ -31,9 +31,11 @@ pub async fn serve(mut socket: TcpStream, shared: Arc<Shared>) -> std::io::Resul
                     (0, 0) => (dpi, dpi),
                     (x, y) => (dpi.min(x), dpi.min(y)),
                 };
-                let text = format!("{x},{y},2,213,{},295,{},", 213 * x * 10 / 254, 295 * y * 10 / 254);
-                socket.write_all(&(text.len() as u16).to_le_bytes()).await?;
-                socket.write_all(text.as_bytes()).await?;
+                // Byte for byte what a DCP-1610W (firmware Y2302031002) answers.
+                let text = format!("{x},{y},2,209,{},291,{},\0", 4960 * x / 600, 6874 * y / 600);
+                let status: &[u8] = if shared.get().info_status { &[0] } else { &[] };
+                let len = (text.len() as u16).to_le_bytes();
+                socket.write_all(&[status, &len, text.as_bytes()].concat()).await?;
             }
             Some('X') => {
                 let Some(&[x0, y0, x1, y1]) = field("A=").map(numbers).as_deref() else {

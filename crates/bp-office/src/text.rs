@@ -42,8 +42,12 @@ pub fn decode(data: &[u8]) -> String {
 
 pub fn to_docx(data: &[u8]) -> Result<Vec<u8>> {
     let text = decode(data);
+    // Never print a part of it as if it were all.
+    if text.lines().nth(MAX_LINES).is_some() {
+        return Err(AppError::new(ErrorCode::UnsupportedFile, format!("the text has more than {MAX_LINES} lines")));
+    }
     let mut body = String::with_capacity(text.len() * 2);
-    for line in text.lines().take(MAX_LINES) {
+    for line in text.lines() {
         body.push_str("<w:p><w:r>");
         let mut open = false;
         for c in line.chars() {

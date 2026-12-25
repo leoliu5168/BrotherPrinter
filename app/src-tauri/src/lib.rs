@@ -40,6 +40,9 @@ pub(crate) struct Shell {
     pub jobs: Mutex<BTreeMap<String, JobUpdate>>,
     pub discovering: AtomicBool,
     pub working: AtomicBool,
+    /// What was saved last, for "show me where". The page itself cannot name a place.
+    #[cfg_attr(mobile, allow(dead_code))]
+    pub saved: Mutex<Option<PathBuf>>,
     /// The window was closed while something was still printing: end when that is done.
     pub leaving: AtomicBool,
 }
@@ -130,6 +133,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         jobs: Mutex::default(),
         discovering: AtomicBool::new(false),
         working: AtomicBool::new(false),
+        saved: Mutex::default(),
         leaving: AtomicBool::new(false),
     });
     tauri::async_runtime::spawn(events::forward(app.clone(), events));

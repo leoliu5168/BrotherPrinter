@@ -88,6 +88,7 @@ pub async fn forward(app: AppHandle, mut events: mpsc::UnboundedReceiver<Event>)
             Event::Check(check) => emit(&app, "check", check),
             Event::ChecksDone => emit(&app, "checks-done", ()),
             Event::SetupStep(step) => emit(&app, "setup-step", step),
+            Event::ReportProgress(part) => emit(&app, "report-progress", part),
         }
     }
 }

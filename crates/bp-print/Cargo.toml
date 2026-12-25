@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 bp-types.workspace = true
 hayro = "0.10"
+hayro-write = { version = "0.11", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "webp", "bmp"] }
 memmap2 = "0.9"
 png = "0.18"

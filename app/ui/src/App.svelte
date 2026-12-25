@@ -60,9 +60,10 @@
   });
 </script>
 
-<div class="frame">
+<div class="frame" style:height={app.held ? `${app.held}px` : undefined}>
   {#if app.started}
-    <nav aria-label="主要功能">
+    <nav aria-label="主要功能" style:--n={items.length}>
+      <span class="pill" aria-hidden="true" style:transform="translateX({Math.max(0, items.findIndex((i) => i.id === app.screen)) * 100}%)"></span>
       {#each items as item (item.id)}
         <button class={{ on: app.screen === item.id && !app.choosing }} aria-current={app.screen === item.id ? 'page' : undefined} data-nav={item.id} onclick={() => app.go(item.id)}>
           <Icon name={item.icon} /><span>{item.name}</span>
@@ -86,7 +87,8 @@
         <Settings />
       {/if}
     </main>
-    <JobStrip />
+    <!-- Screens with a start key have it next to that key, so that the key never moves. -->
+    {#if app.choosing || !(app.screen === 'copy' || app.screen === 'scan' || (app.screen === 'print' && app.docs.length))}<JobStrip />{/if}
     <Notice />
     {#if app.dragging}
       <div class="drop fade"><div><Icon name="file" size={48} /><strong>放開就能預覽列印</strong><span>PDF、圖片、Word、PowerPoint、Excel</span></div></div>
@@ -101,24 +103,27 @@
     height: 100%;
     display: grid;
     grid-template: minmax(0, 1fr) auto / var(--rail) minmax(0, 1fr);
-    background: var(--body);
+    background: var(--ground);
   }
   nav {
     grid-row: 1 / 3;
     display: flex;
     flex-direction: column;
     gap: var(--s1);
-    padding: var(--s3) var(--s2);
-    background: var(--panel);
-    color: var(--panel-ink-2);
+    margin: var(--s3) 0 var(--s3) var(--s3);
+    padding: var(--s2);
+    border-radius: 24px;
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
+    color: var(--ink-2);
   }
   nav button {
     display: grid;
     justify-items: center;
     align-content: center;
     gap: 5px;
-    min-height: 62px;
-    border-radius: 12px;
+    min-height: 64px;
+    border-radius: 18px;
     font-size: var(--t-sm);
     line-height: 1.2;
   }
@@ -126,25 +131,41 @@
     transform: scale(0.96);
   }
   nav button.on {
-    background: var(--panel-raised);
-    color: var(--panel-ink);
-    font-weight: 600;
+    background: var(--go-soft);
+    color: var(--go-text);
+    font-weight: 700;
   }
-  nav button.on :global(svg) {
-    color: var(--lamp);
+  nav button.on :global(path) {
+    fill: currentColor;
+    fill-opacity: 0.16;
+    stroke-width: 2.1;
   }
   nav button:last-child {
     margin-top: auto;
   }
   @media (hover: hover) {
     nav button:hover {
-      color: var(--panel-ink);
+      color: var(--ink);
     }
+  }
+  nav button.on :global(svg) {
+    animation: hop 320ms var(--spring);
+  }
+  @keyframes hop {
+    from {
+      transform: scale(0.78);
+    }
+  }
+  .pill {
+    display: none;
   }
   main {
     min-height: 0;
     min-width: 0;
     position: relative;
+  }
+  main > :global(*) {
+    animation: arrive 240ms var(--ease);
   }
   .failed {
     grid-column: 1 / 3;
@@ -187,14 +208,33 @@
       grid-row: auto;
       flex-direction: row;
       gap: 0;
-      padding: 4px 4px calc(4px + var(--safe-b));
+      position: relative;
+      margin: 10px 12px calc(10px + var(--safe-b));
+      padding: 5px;
+      border-radius: 27px;
+      box-shadow: var(--shadow-float);
+    }
+    .pill {
+      display: block;
+      position: absolute;
+      left: 5px;
+      top: 5px;
+      width: calc((100% - 10px) / var(--n));
+      height: 56px;
+      border-radius: 22px;
+      background: var(--go-soft);
+      transition: transform 300ms var(--ease);
+    }
+    nav button.on {
+      background: none;
     }
     nav button {
+      position: relative;
       flex: 1 1 0;
-      min-height: 52px;
+      min-height: 56px;
       min-width: 0;
       gap: 3px;
-      font-size: 12px;
+      font-size: var(--t-xs);
     }
     nav button:last-child {
       margin-top: 0;

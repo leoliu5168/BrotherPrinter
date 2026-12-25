@@ -85,6 +85,7 @@ internal class Downloads(private val context: Context) {
 
     companion object {
         private const val FOLDER = "SwiftPrint"
+        val PLACE = "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER"
         private const val BUFFER = 256 * 1024
 
         fun mimeOf(file: File): String = FileTypes.mime(file.extension) ?: "application/octet-stream"
