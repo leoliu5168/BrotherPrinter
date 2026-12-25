@@ -87,7 +87,10 @@ impl Inner {
         let host_link = async {
             match supplied {
                 Some(known) => known,
-                None => (bp_windows::host_wifi().await, false),
+                None => {
+                    let known = bp_windows::host_wifi().await;
+                    (known.link, known.needs_permission)
+                }
             }
         };
         let (printer_link, (mut host, needs_permission)) = tokio::join!(printer_link, host_link);

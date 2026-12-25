@@ -341,6 +341,7 @@ dependencies = [
  "comemo",
  "encoding_rs",
  "office2pdf",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",

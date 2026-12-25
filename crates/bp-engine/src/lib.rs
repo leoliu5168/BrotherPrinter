@@ -339,7 +339,7 @@ impl Engine {
                     inner.emit(Event::SetupStep(step));
                 }
             };
-            let (result, ()) = tokio::join!(bp_windows::run_setup(&request, tx, &job.ctx), forward);
+            let (result, ()) = tokio::join!(inner.setup(request, tx, &job.ctx), forward);
             result
         }))
     }
@@ -445,6 +445,26 @@ impl Inner {
             let _ = bp_net::wake(printer.ip, inner.ports, &ctx).await;
             inner.poll_now.notify_one();
         });
+    }
+
+    /// Without a driver on this computer the user is sent to Brother's download page; setup goes
+    /// on by itself as soon as the package has arrived.
+    async fn setup(&self, mut request: SetupRequest, steps: mpsc::Sender<SetupStep>, ctx: &JobCtx) -> Result<()> {
+        let missing = match bp_windows::run_setup(&request, steps.clone(), ctx).await {
+            Err(e) if e.code == ErrorCode::DriverMissing => e,
+            other => return other,
+        };
+        let waiting = SetupStep { id: SetupStepId::FindDriver, outcome: CheckOutcome::Warn, detail: None };
+        let _ = steps.send(waiting).await;
+        let watch = ctx.cancel.child_token();
+        let _stop = watch.clone().drop_guard();
+        let mut packages = bp_windows::watch_downloads(watch);
+        let package = tokio::select! {
+            package = packages.recv() => package,
+            _ = ctx.cancel.cancelled() => return Err(AppError::cancelled()),
+        };
+        request.driver_path = Some(package.ok_or(missing)?);
+        bp_windows::run_setup(&request, steps, ctx).await
     }
 
     async fn print_file(self: &Arc<Self>, request: &PrintRequest, ctx: &JobCtx) -> Result<()> {

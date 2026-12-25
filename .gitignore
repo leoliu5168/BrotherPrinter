@@ -4,3 +4,4 @@ dist/
 *.log
 app/src-tauri/gen/
 .DS_Store
+target-app/
