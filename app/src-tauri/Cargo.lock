@@ -605,9 +605,13 @@ name = "bp-windows"
 version = "0.1.0"
 dependencies = [
  "bp-types",
+ "jpeg-encoder",
  "tokio",
  "tokio-util",
  "tracing",
+ "windows",
+ "windows-core",
+ "zip",
 ]
 
 [[package]]

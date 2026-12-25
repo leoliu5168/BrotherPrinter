@@ -176,7 +176,7 @@ mod tests {
         let cwd = std::env::temp_dir();
         assert_eq!(from_arguments(["--flag", "a.pdf", "-x"], &cwd), [cwd.join("a.pdf")]);
         let absolute = cwd.join("b.pdf");
-        assert_eq!(from_arguments([&absolute], Path::new("elsewhere")), [absolute.clone()]);
+        assert_eq!(from_arguments([absolute.clone()], Path::new("elsewhere")), [absolute]);
     }
 
     #[test]
