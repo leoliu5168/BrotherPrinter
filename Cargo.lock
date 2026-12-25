@@ -356,6 +356,7 @@ dependencies = [
  "hayro 0.10.0",
  "image",
  "jpeg-encoder",
+ "libc",
  "memmap2",
  "png",
  "socket2",

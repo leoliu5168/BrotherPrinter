@@ -2,7 +2,7 @@
 use hayro::hayro_interpret::font::{FallbackFontQuery, FontQuery};
 use hayro::hayro_interpret::hayro_cmap::CidFamily;
 use hayro::hayro_interpret::FontResolverFn;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Same type as hayro_font::FontData, which hayro does not re-export.
 type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -113,8 +113,9 @@ fn by_name(name: &str) -> Option<Script> {
 
 /// CJK collections are 20-120 MB: map them, so only the glyphs in use occupy memory.
 fn load(path: &'static str) -> Option<FontData> {
-    static OPEN: OnceLock<std::sync::Mutex<Vec<(&'static str, Option<FontData>)>>> = OnceLock::new();
-    let mut open = OPEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    type Loaded = Vec<(&'static str, Option<FontData>)>;
+    static OPEN: std::sync::Mutex<Loaded> = std::sync::Mutex::new(Vec::new());
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, font)) = open.iter().find(|(p, _)| *p == path) {
         return font.clone();
     }

@@ -156,6 +156,19 @@ async fn page_selection_order_and_sorted_copies() {
 }
 
 #[tokio::test]
+async fn a_slow_page_is_not_blamed_on_the_network() {
+    let path = temp("phases.pdf", &pdf((595, 842), &[[50, 50, 400, 600]]));
+    let (l, at) = listener().await;
+    let sink = receive_all(l);
+    let (ctx, mut rx) = JobCtx::new();
+    print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: options() }, &ctx).await.unwrap();
+    sink.await.unwrap();
+    let phases: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|p| p.phase).collect();
+    assert_eq!(phases[..3], [JobPhase::Rendering, JobPhase::Connecting, JobPhase::Sending]);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
 async fn copy_places_the_original_corner_to_corner() {
     // 300 dpi scan with a mark 300..600 px (1..2 inch) from both edges, on tinted paper.
     let page = gray(2480, 3508, |x, y| if (300..600).contains(&x) && (300..600).contains(&y) { 30 } else { 232 });
@@ -170,6 +183,35 @@ async fn copy_places_the_original_corner_to_corner() {
         assert!(close_to(l, (from - dx) * 600.0) && close_to(r, (to - dx) * 600.0), "{zoom}%: {l}..{r}");
         assert!(close_to(t, (from - dy) * 600.0) && close_to(b, (to - dy) * 600.0), "{zoom}%: {t}..{b}");
     }
+}
+
+#[tokio::test]
+async fn thin_strokes_of_a_copied_page_stay_in_one_piece() {
+    // Hairlines of 8 point Chinese text as a 300 dpi scan delivers them: about two pixels, soft.
+    let soft = [236u8, 215, 130, 150, 215];
+    let page = gray(2480, 3508, |x, y| {
+        if !(300..1500).contains(&x) || !(300..3000).contains(&y) {
+            return 236;
+        }
+        soft.get(y as usize % 40).copied().unwrap_or(236)
+    });
+    let (ctx, _rx) = JobCtx::new();
+    let (l, at) = listener().await;
+    let sink = receive_all(l);
+    print_gray(at, page, "copy", &options(), 100, &ctx).await.unwrap();
+    let pages = hbp::decode::pages(&sink.await.unwrap(), 604);
+    // Look along the strokes: how much of each has ink somewhere across its width?
+    let (mut inked, mut all) = (0, 0);
+    let left = 2 * 400 / 8;
+    for stroke in 10..70 {
+        let top = 2 * (stroke * 40) - 133;
+        for byte in left..left + 200 {
+            let across = (top..top + 12).fold(0u8, |v, y| v | pages[0].lines[y][byte]);
+            inked += across.count_ones();
+            all += 8;
+        }
+    }
+    assert!(inked as f32 / all as f32 > 0.97, "only {:.0} % of the strokes are there", 100.0 * inked as f32 / all as f32);
 }
 
 #[tokio::test]
@@ -205,6 +247,97 @@ async fn cancel_is_quick_and_ends_the_page() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// What a strict reader of the stream sees: page data only inside a page, nothing cut off.
+fn well_formed(job: &[u8]) -> Result<usize, String> {
+    let mut pages = 0;
+    let mut rest = job;
+    loop {
+        let text = rest.windows(hbp::PAGE_START.len()).position(|w| w == hbp::PAGE_START);
+        let between = &rest[..text.unwrap_or(rest.len())];
+        if between.windows(5).any(|w| w == b"1030M") {
+            return Err(format!("page end without a page after page {pages}"));
+        }
+        let Some(at) = text else { break };
+        rest = &rest[at + hbp::PAGE_START.len()..];
+        while !rest.starts_with(hbp::PAGE_END) {
+            let w = rest.iter().take(6).position(|b| *b == b'w').ok_or("no block length")?;
+            let len: usize = std::str::from_utf8(&rest[..w]).ok().and_then(|t| t.parse().ok()).ok_or("bad block length")?;
+            rest = rest.get(w + 1 + len..).ok_or(format!("page {} ends inside a block", pages + 1))?;
+        }
+        rest = &rest[hbp::PAGE_END.len()..];
+        pages += 1;
+    }
+    if job.ends_with(b"\x1b%-12345X\n") {
+        Ok(pages)
+    } else {
+        Err("the job is not ended".into())
+    }
+}
+
+/// Reads `rate` bytes every 10 ms, like a printer whose memory is full.
+fn read_slowly(l: TcpListener, rate: usize) -> tokio::task::JoinHandle<Vec<u8>> {
+    let small = socket2::SockRef::from(&l).set_recv_buffer_size(8 << 10);
+    small.unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let (mut got, mut buf) = (Vec::new(), vec![0; rate]);
+        while let Ok(n) = s.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        got
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_never_leaves_the_printer_inside_a_raster_block() {
+    let noise = gray(2480, 3508, |x, y| ((x * 7919) ^ (y * 104_729)).wrapping_mul(2_654_435_761).to_be_bytes()[0]);
+    for wait in [150, 300, 450] {
+        let (l, at) = listener().await;
+        let sink = read_slowly(l, 64 << 10);
+        let (ctx, _rx) = JobCtx::new();
+        let cancel = ctx.cancel.clone();
+        let (noise, opts) = (noise.clone(), PrintOptions { quality: PrintQuality::Fine, ..options() });
+        let job = tokio::spawn(async move { print_gray(at, noise, "t", &opts, 100, &ctx).await });
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        let at = Instant::now();
+        cancel.cancel();
+        assert_eq!(job.await.unwrap().unwrap_err().code, ErrorCode::Cancelled);
+        assert!(at.elapsed() < Duration::from_millis(300), "{:?}", at.elapsed());
+        let got = tokio::time::timeout(Duration::from_secs(20), sink).await.unwrap().unwrap();
+        assert_eq!(well_formed(&got), Ok(1), "cancelled after {wait} ms, {} bytes", got.len());
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_between_two_pages_adds_no_stray_page_end() {
+    // A6: seven strips per page. Cancelling at each of the first strips hits the page boundary.
+    let path = temp("a6.pdf", &pdf((298, 420), &[[50, 50, 100, 100]; 3]));
+    for strip in 1..=16 {
+        let (l, at) = listener().await;
+        let sink = receive_all(l);
+        let (ctx, mut rx) = JobCtx::new();
+        let cancel = ctx.cancel.clone();
+        let request =
+            PrintRequest { path: path.clone(), title: "t".into(), options: PrintOptions { paper: PaperSize::A6, ..options() } };
+        let job = tokio::spawn(async move { print_document(at, &request, &ctx).await });
+        let mut seen = 0;
+        while seen < strip {
+            seen += usize::from(rx.recv().await.unwrap().phase == JobPhase::Sending);
+        }
+        cancel.cancel();
+        assert_eq!(job.await.unwrap().unwrap_err().code, ErrorCode::Cancelled);
+        let got = sink.await.unwrap();
+        if let Err(e) = well_formed(&got) {
+            panic!("cancelled at strip {strip}: {e}");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[tokio::test]
 async fn a_printer_that_stops_reading_does_not_end_the_job_and_can_be_cancelled() {
     let path = temp("stall.pdf", &pdf((595, 842), &vec![[50, 50, 400, 600]; 30]));
@@ -222,6 +355,23 @@ async fn a_printer_that_stops_reading_does_not_end_the_job_and_can_be_cancelled(
     assert_eq!(job.await.unwrap().unwrap_err().code, ErrorCode::Cancelled);
     assert!(at.elapsed() < Duration::from_millis(300), "{:?}", at.elapsed());
     std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn a_printer_that_refuses_for_a_moment_is_asked_again() {
+    // Busy closing the wake-up connection, or finishing the job before.
+    let (l, at) = listener().await;
+    drop(l);
+    let sink = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let (mut s, _) = TcpListener::bind(at).await.unwrap().accept().await.unwrap();
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).await.unwrap();
+        got
+    });
+    let (ctx, _rx) = JobCtx::new();
+    print_gray(at, gray(100, 100, |_, _| 0), "t", &options(), 100, &ctx).await.unwrap();
+    assert_eq!(hbp::decode::pages(&sink.await.unwrap(), 604).len(), 1);
 }
 
 #[tokio::test]
@@ -269,6 +419,47 @@ async fn failures_are_told_apart() {
     std::fs::remove_file(good).unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn little_is_printed_after_a_cancel() {
+    // Eight pages of noise, some 3 MB each.
+    let noise: Vec<u8> = (0..1240 * 1754u32).map(|i| i.wrapping_mul(2_654_435_761).to_be_bytes()[0]).collect();
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, 1240, 1754);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.write_header().unwrap().write_image_data(&noise).unwrap();
+    let path = temp("noise.png", &file);
+    let (l, at) = listener().await;
+    // About 1 MB/s, as fast as this machine prints pictures.
+    socket2::SockRef::from(&l).set_recv_buffer_size(8 << 10).unwrap();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    let sink = tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut buf = vec![0; 20 << 10];
+        while let Ok(n) = s.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            seen.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let (ctx, _rx) = JobCtx::new();
+    let cancel = ctx.cancel.clone();
+    let opts = PrintOptions { quality: PrintQuality::Fine, pages: vec![1; 8], ..options() };
+    let request = PrintRequest { path: path.clone(), title: "t".into(), options: opts };
+    let job = tokio::spawn(async move { print_document(at, &request, &ctx).await });
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    cancel.cancel();
+    job.await.unwrap().unwrap_err();
+    let before = count.load(std::sync::atomic::Ordering::Relaxed);
+    sink.await.unwrap();
+    let after = count.load(std::sync::atomic::Ordering::Relaxed) - before;
+    println!("{before} bytes before, {after} after the cancel");
+    assert!(after < 1_200_000, "{after} bytes still went to the printer");
+    std::fs::remove_file(path).unwrap();
+}
+
 #[tokio::test]
 async fn photos_follow_their_exif_orientation() {
     // Dark on the left when stored; "rotate 90 clockwise to view" puts dark on top.
@@ -287,11 +478,46 @@ async fn photos_follow_their_exif_orientation() {
 }
 
 #[tokio::test]
+async fn cmyk_photos_from_a_print_shop_can_be_opened() {
+    // Adobe stores CMYK inverted: 255 = no ink. Left half paper, right half black ink.
+    let px: Vec<u8> = (0..64 * 64).flat_map(|i| if i % 64 < 32 { [0, 0, 0, 0] } else { [0, 0, 0, 255] }).collect();
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 95).encode(&px, 64, 64, jpeg_encoder::ColorType::Cmyk).unwrap();
+    for (name, data) in [("cmyk.jpg", jpeg)] {
+        let path = temp(name, &data);
+        let image = image::load_from_memory(&render_preview(&path, 1, 64).await.unwrap()).unwrap().into_luma8();
+        assert!(image.get_pixel(10, 30).0[0] > 240 && image.get_pixel(50, 30).0[0] < 15, "{name}");
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn transparent_png_is_paper() {
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(20, 20, image::Rgba([0, 0, 0, 0])).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let path = temp("clear.png", png.get_ref());
     let image = image::load_from_memory(&render_preview(&path, 1, 64).await.unwrap()).unwrap().into_luma8();
     assert!(image.pixels().all(|p| p.0[0] == 255));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn a_scan_saved_as_png_prints_at_its_real_size() {
+    // 600 x 600 dots at 600 dpi: one inch.
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, 600, 600);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_pixel_dims(Some(png::PixelDimensions { xppu: 23622, yppu: 23622, unit: png::Unit::Meter }));
+    encoder.write_header().unwrap().write_image_data(&[0; 600 * 600]).unwrap();
+    let path = temp("inch.png", &file);
+    let (l, at) = listener().await;
+    let sink = receive_all(l);
+    let request =
+        PrintRequest { path: path.clone(), title: "t".into(), options: PrintOptions { fit: FitMode::Actual, ..options() } };
+    let (ctx, _rx) = JobCtx::new();
+    print_document(at, &request, &ctx).await.unwrap();
+    let pages = hbp::decode::pages(&sink.await.unwrap(), 604);
+    let (l, t, r, b) = ink_box(&pages[0]).unwrap();
+    assert!(close_to(r - l, 600.0) && close_to(b - t, 600.0), "{} x {}", r - l, b - t);
     std::fs::remove_file(path).unwrap();
 }

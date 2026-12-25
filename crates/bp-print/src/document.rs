@@ -115,7 +115,40 @@ impl Picture {
     }
 
     pub fn from_gray(page: GrayPage) -> Result<Self> {
-        Self::new(page.pixels, page.width as usize, page.height as usize, f64::from(page.dpi.max(1)))
+        let mut picture = Self::new(page.pixels, page.width as usize, page.height as usize, f64::from(page.dpi.max(1)))?;
+        picture.sharpen();
+        Ok(picture)
+    }
+
+    /// Scanned letters have soft edges, and the halftone screen would turn those into loose dots:
+    /// thin strokes fall apart. Sharpening pushes them to solid; even tones stay as they are.
+    fn sharpen(&mut self) {
+        const STRENGTH: i32 = 4;
+        let (w, h) = (self.width, self.height);
+        // Each row blurred sideways (1 2 1), taken before the row itself is changed.
+        let blur = |row: &[u8], out: &mut [i32]| {
+            for x in 0..w {
+                let (left, right) = (row[x.saturating_sub(1)], row[(x + 1).min(w - 1)]);
+                out[x] = i32::from(left) + 2 * i32::from(row[x]) + i32::from(right);
+            }
+        };
+        let (mut above, mut here, mut below) = (vec![0; w], vec![0; w], vec![0; w]);
+        blur(&self.pixels[..w], &mut here);
+        above.copy_from_slice(&here);
+        for y in 0..h {
+            if y + 1 < h {
+                blur(&self.pixels[(y + 1) * w..(y + 2) * w], &mut below);
+            } else {
+                below.copy_from_slice(&here);
+            }
+            for (x, px) in self.pixels[y * w..(y + 1) * w].iter_mut().enumerate() {
+                let v = i32::from(*px);
+                let soft = (above[x] + 2 * here[x] + below[x] + 8) >> 4;
+                *px = (v + STRENGTH * (v - soft)).clamp(0, 255) as u8;
+            }
+            std::mem::swap(&mut above, &mut here);
+            std::mem::swap(&mut here, &mut below);
+        }
     }
 
     fn check_size(width: usize, height: usize) -> Result<()> {
@@ -138,7 +171,21 @@ impl Picture {
         let (width, height) = decoder.dimensions().ok_or_else(|| corrupt("no image header"))?;
         Self::check_size(width, height)?;
         let orientation = decoder.exif().and_then(|exif| Orientation::from_exif_chunk(exif));
-        let pixels = decoder.decode().map_err(|e| corrupt(format!("{e:?}")))?;
+        // Print shops deliver CMYK and some programs RGB; the decoder makes gray of neither.
+        let direct = matches!(decoder.input_colorspace(), Some(ColorSpace::YCbCr | ColorSpace::Luma));
+        if !direct {
+            decoder.set_options(options.jpeg_set_out_colorspace(ColorSpace::RGB));
+        }
+        let mut pixels = decoder.decode().map_err(|e| corrupt(format!("{e:?}")))?;
+        if !direct {
+            let count = pixels.len() / 3;
+            for i in 0..count {
+                let (r, g, b) = (u32::from(pixels[i * 3]), u32::from(pixels[i * 3 + 1]), u32::from(pixels[i * 3 + 2]));
+                pixels[i] = ((r * 77 + g * 150 + b * 29) >> 8) as u8;
+            }
+            pixels.truncate(count);
+            pixels.shrink_to_fit();
+        }
         let mut picture = Self::new(pixels, width, height, jfif_dpi(data).unwrap_or(PHOTO_DPI))?;
         picture.orient(orientation.unwrap_or(Orientation::NoTransforms));
         Ok(picture)
@@ -163,7 +210,7 @@ impl Picture {
         } else {
             image.into_luma8().into_raw()
         };
-        Self::new(pixels, width as usize, height as usize, PHOTO_DPI)
+        Self::new(pixels, width as usize, height as usize, png_dpi(data).unwrap_or(PHOTO_DPI))
     }
 
     fn orient(&mut self, orientation: Orientation) {
@@ -219,6 +266,24 @@ fn jfif_dpi(data: &[u8]) -> Option<f64> {
         _ => return None,
     };
     (90.0..=2400.0).contains(&dpi).then_some(dpi)
+}
+
+/// Physical size of a PNG, from its pHYs chunk (dots per metre). Our own exports carry one.
+fn png_dpi(data: &[u8]) -> Option<f64> {
+    let mut at = 8;
+    data.starts_with(b"\x89PNG").then_some(())?;
+    loop {
+        let len = u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize;
+        match data.get(at + 4..at + 8)? {
+            b"pHYs" => {
+                let chunk = data.get(at + 8..at + 17)?;
+                let dpi = f64::from(u32::from_be_bytes(chunk[..4].try_into().ok()?)) * 0.0254;
+                return (chunk[8] == 1 && (90.0..=2400.0).contains(&dpi)).then_some(dpi);
+            }
+            b"IDAT" => return None,
+            _ => at = at.checked_add(len)?.checked_add(12)?,
+        }
+    }
 }
 
 // ------------------------------------------------------------------ layout ---

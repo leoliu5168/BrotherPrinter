@@ -13,10 +13,13 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-/// How long a cancelled job may take to end the page properly.
-const CANCEL_BUDGET: Duration = Duration::from_millis(200);
+const REFUSED_PAUSE: Duration = Duration::from_millis(300);
+/// How long a job that was given up may go on in the background to end the page properly.
+const CLEANUP_LIMIT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const QUEUED_CHUNKS: usize = 4;
+/// Enough for full speed over Wi-Fi at 20 ms.
+const SEND_BUFFER: usize = 256 << 10;
 
 pub struct Plan {
     pub paper: PaperSize,
@@ -34,6 +37,8 @@ struct Chunk {
     page: u32,
     pages: u32,
     done: f32,
+    /// The page goes on in the next chunk.
+    page_open: bool,
 }
 
 pub fn dpi(quality: PrintQuality) -> u32 {
@@ -50,7 +55,8 @@ pub async fn run(
     title: String,
     ctx: &JobCtx,
 ) -> Result<()> {
-    ctx.report(JobPhase::Connecting, None, None, None);
+    // The first strip is awaited before the printer is bothered, and a heavy page takes a while.
+    ctx.report(JobPhase::Rendering, None, None, None);
     let (tx, mut rx) = mpsc::channel(QUEUED_CHUNKS);
     // Start rendering while the connection is being made. Page content can nest deeply, and the
     // default stack of a worker thread is small on some systems.
@@ -71,46 +77,79 @@ pub async fn run(
         chunk = rx.recv() => chunk.ok_or_else(|| AppError::new(ErrorCode::Internal, "nothing to print"))??,
         _ = ctx.cancel.cancelled() => return Err(AppError::cancelled()),
     };
+    ctx.report(JobPhase::Connecting, None, None, None);
     let mut socket = tokio::select! {
         socket = connect(target) => socket?,
         _ = ctx.cancel.cancelled() => return Err(AppError::cancelled()),
     };
 
-    send(&mut socket, &hbp::job_start(&title), ctx).await?;
+    let mut page_open = false;
     let mut next = Some(Ok(first));
+    let mut start = hbp::job_start(&title);
     while let Some(chunk) = next {
-        let result = match chunk {
+        let (error, unsent) = match chunk {
             Ok(chunk) => {
                 ctx.report(JobPhase::Sending, Some(chunk.done), Some(chunk.page), Some(chunk.pages));
-                send(&mut socket, &chunk.bytes, ctx).await
+                let mut bytes = std::mem::take(&mut start);
+                bytes.extend_from_slice(&chunk.bytes);
+                page_open = chunk.page_open;
+                match send(&mut socket, &bytes, ctx).await {
+                    Ok(()) => {
+                        next = tokio::select! {
+                            chunk = rx.recv() => chunk,
+                            _ = ctx.cancel.cancelled() => Some(Err(AppError::cancelled())),
+                        };
+                        continue;
+                    }
+                    Err((e, sent)) => (e, bytes.split_off(sent)),
+                }
             }
-            Err(e) => Err(e),
+            Err(e) => (e, Vec::new()),
         };
-        if let Err(e) = result {
-            drop(rx);
-            if e.code != ErrorCode::ConnectionLost {
-                end_early(&mut socket, &title).await;
-            }
-            return Err(e);
+        drop(rx);
+        if error.code != ErrorCode::ConnectionLost {
+            end_early(socket, unsent, page_open, &title);
         }
-        next = tokio::select! {
-            chunk = rx.recv() => chunk,
-            _ = ctx.cancel.cancelled() => Some(Err(AppError::cancelled())),
-        };
+        return Err(error);
     }
-    send(&mut socket, &hbp::job_end(&title), ctx).await?;
+    let end = hbp::job_end(&title);
+    if let Err((e, sent)) = send(&mut socket, &end, ctx).await {
+        if e.code != ErrorCode::ConnectionLost {
+            finish_in_background(socket, end[sent..].to_vec());
+        }
+        return Err(e);
+    }
     close(socket).await;
     ctx.report(JobPhase::Sending, Some(1.0), None, None);
     Ok(())
 }
 
 async fn connect(target: SocketAddr) -> Result<TcpStream> {
-    let socket = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(target)).await {
-        Err(_) => return Err(AppError::new(ErrorCode::Timeout, format!("{target} did not accept the connection"))),
-        Ok(Err(e)) => return Err(AppError::new(ErrorCode::Unreachable, format!("{target}: {e}"))),
-        Ok(Ok(socket)) => socket,
+    let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+    let mut refused = None;
+    let socket = loop {
+        match tokio::time::timeout_at(deadline, TcpStream::connect(target)).await {
+            Err(_) => {
+                let timeout = || AppError::new(ErrorCode::Timeout, format!("{target} did not accept the connection"));
+                return Err(refused.unwrap_or_else(timeout));
+            }
+            Ok(Err(e)) => {
+                let error = AppError::new(ErrorCode::Unreachable, format!("{target}: {e}"));
+                if e.kind() != std::io::ErrorKind::ConnectionRefused {
+                    return Err(error);
+                }
+                // The machine is there, but not done with the connection before this one: the one
+                // that woke it up, or the previous job.
+                refused = Some(error);
+                tokio::time::sleep(REFUSED_PAUSE).await;
+            }
+            Ok(Ok(socket)) => break socket,
+        }
     };
     let _ = socket.set_nodelay(true);
+    // Left alone the system queues megabytes, which is dozens of pages: they would still come out
+    // after a cancel, and "sent" would be said long before it is true.
+    let _ = socket2::SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER);
     // Out of paper, the printer stops reading for as long as it takes someone to refill it. That
     // is fine; a printer that is gone is not. Keep-alive tells the two apart.
     let alive = socket2::TcpKeepalive::new().with_time(Duration::from_secs(15)).with_interval(Duration::from_secs(5));
@@ -122,39 +161,69 @@ fn lost(e: std::io::Error) -> AppError {
     AppError::new(ErrorCode::ConnectionLost, e.to_string())
 }
 
-/// All or an error. After a cancel the current chunk is still completed if that is quick, so
-/// that the printer is not left in the middle of an escape sequence.
-async fn send(socket: &mut TcpStream, bytes: &[u8], ctx: &JobCtx) -> Result<()> {
+/// All, or an error and how many bytes were accepted before it.
+async fn send(socket: &mut TcpStream, bytes: &[u8], ctx: &JobCtx) -> Result<(), (AppError, usize)> {
     let mut sent = 0;
     while sent < bytes.len() {
         tokio::select! {
-            n = socket.write(&bytes[sent..]) => match n.map_err(lost)? {
-                0 => return Err(AppError::new(ErrorCode::ConnectionLost, "the printer closed the connection")),
-                n => sent += n,
-            },
-            _ = ctx.cancel.cancelled() => {
-                let rest = socket.write_all(&bytes[sent..]);
-                return Err(match tokio::time::timeout(CANCEL_BUDGET / 2, rest).await {
-                    Ok(Ok(())) => AppError::cancelled(),
-                    // Cannot be ended cleanly; closing the socket is all that is left.
-                    _ => AppError::new(ErrorCode::Cancelled, "cut"),
-                });
+            _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                if gone(socket) {
+                    return Err((AppError::new(ErrorCode::ConnectionLost, "the printer stopped answering"), sent));
+                }
             }
+            n = socket.write(&bytes[sent..]) => match n {
+                Err(e) => return Err((lost(e), sent)),
+                Ok(0) => return Err((AppError::new(ErrorCode::ConnectionLost, "the printer closed the connection"), sent)),
+                Ok(n) => sent += n,
+            },
+            _ = ctx.cancel.cancelled() => return Err((AppError::cancelled(), sent)),
         }
     }
     Ok(())
 }
 
-/// Chunks end on band boundaries, so the page can be closed right here.
-async fn end_early(socket: &mut TcpStream, title: &str) {
-    let mut tail = hbp::PAGE_END.to_vec();
+/// Hanging up inside a raster block would leave the printer waiting for the rest of it, and it
+/// would take the next job for that. Like the reference driver, complete the block and end the
+/// page and the job; the user does not have to wait for that.
+fn end_early(socket: TcpStream, unsent: Vec<u8>, page_open: bool, title: &str) {
+    let mut tail = unsent;
+    if page_open {
+        tail.extend_from_slice(hbp::PAGE_END);
+    }
     tail.extend_from_slice(b"\x1bE");
     tail.extend_from_slice(&hbp::job_end(title));
-    let _ = tokio::time::timeout(CANCEL_BUDGET / 2, async {
-        let _ = socket.write_all(&tail).await;
-        let _ = socket.shutdown().await;
-    })
-    .await;
+    finish_in_background(socket, tail);
+}
+
+fn finish_in_background(mut socket: TcpStream, tail: Vec<u8>) {
+    tokio::spawn(async move {
+        if let Ok(Ok(())) = tokio::time::timeout(CLEANUP_LIMIT, socket.write_all(&tail)).await {
+            close(socket).await;
+        }
+    });
+}
+
+/// The network or the printer went away while data was on its way.
+///
+/// Keep-alive is silent as long as something is unanswered, and Linux (Android) then goes on
+/// trying for a quarter of an hour. A printer that is merely out of paper answers every probe.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn gone(socket: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    // struct tcp_info: retransmits and probes are bytes 2 and 3, last_ack_recv (ms) is at 56.
+    let mut info = [0u8; 104];
+    let mut len = info.len() as libc::socklen_t;
+    // SAFETY: the buffer is valid for `len` bytes, and the kernel writes no more than that.
+    let code =
+        unsafe { libc::getsockopt(socket.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_INFO, info.as_mut_ptr().cast(), &mut len) };
+    let silent = u32::from_ne_bytes([info[56], info[57], info[58], info[59]]);
+    code == 0 && len >= 60 && silent > 20_000 && (info[2] >= 6 || info[3] >= 4)
+}
+
+/// Windows gives up by itself after five retransmissions, about 20 seconds.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn gone(_socket: &TcpStream) -> bool {
+    false
 }
 
 /// Half-close and wait for the printer to do the same: closing at once can discard data that is
@@ -201,11 +270,12 @@ fn render(mut document: Document, plan: &Plan, tx: &mpsc::Sender<Result<Chunk>>)
                 hbp::encode_band(&bits[..rows * sheet.stride], sheet.stride, &mut bytes, &mut scratch);
             }
             top += lines;
-            if top >= sheet.height {
+            let page_open = top < sheet.height;
+            if !page_open {
                 bytes.extend_from_slice(hbp::PAGE_END);
             }
             let done = (nth as f32 + top as f32 / sheet.height as f32) / total as f32;
-            let chunk = Chunk { bytes: std::mem::take(&mut bytes), page: nth + 1, pages: total, done };
+            let chunk = Chunk { bytes: std::mem::take(&mut bytes), page: nth + 1, pages: total, done, page_open };
             if tx.blocking_send(Ok(chunk)).is_err() {
                 // Cancelled or connection lost; the sender knows why.
                 return Ok(());

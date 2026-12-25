@@ -580,6 +580,7 @@ dependencies = [
  "bp-types",
  "hayro 0.10.0",
  "image",
+ "libc",
  "memmap2",
  "png",
  "socket2",

@@ -17,5 +17,8 @@ tracing.workspace = true
 zune-core = "0.5"
 zune-jpeg = "0.5"
 
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 jpeg-encoder = "0.6"
