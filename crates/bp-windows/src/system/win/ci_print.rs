@@ -2,12 +2,12 @@
 //! protection as in `ci`: ignored, refused outside CI, everything is removed again.
 //!
 //! - `SWIFTPRINT_CAPTURE_DIR`: where the bytes a driver sent are kept, for a look by hand.
-//! - `SWIFTPRINT_CLASS_DRIVER`: optional path of the .cab with Brother's class driver from
-//!   Microsoft's Update Catalog, for a Windows that lacks it. Windows since 1809 does.
+use super::super::fetch::{cabinet, Cabinet, Problem};
 use super::super::model::CLASS_DRIVER;
 use super::super::task::{Setup, Source};
 use super::ci::{get, model, text_driver, Cleanup, NEW, PORT};
 use super::*;
+use bp_types::CancellationToken;
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener};
 use std::time::Instant;
@@ -113,20 +113,15 @@ fn system_class_driver_speaks_our_raster_language() {
     let _cleanup = Cleanup::start(QUEUE);
     let model = model();
     let before = driver::installed(&model).unwrap();
-    let stored = driver::in_store(&model);
-    let offered = std::env::var_os("SWIFTPRINT_CLASS_DRIVER").map(PathBuf::from);
-    let found = match (&before, stored, offered) {
-        (Some((rank, name)), _, _) => Some(driver::Driver::new(*rank, name.clone(), Source::Installed)),
-        (None, Some(stored), _) => Some(stored),
-        (None, None, Some(cab)) => Some(driver::open_chosen(&cab, &model).unwrap().expect("a driver in the file that was given")),
-        (None, None, None) => None,
-    };
-    let Some(found) = found else {
-        println!("NOT TESTED: this Windows has no Brother driver for the {}. Brother in its INFs:", model.as_str());
-        list_brother_entries();
-        return;
-    };
-    println!("driver: {} from {:?}", found.name, found.source);
+    // Exactly what setup does on a new PC: nothing in Windows, nothing in Downloads, so Microsoft.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let start = Instant::now();
+    let found = runtime.block_on(driver::find(&model, None, &CancellationToken::new(), &|step| println!("step: {step}")));
+    let found = found.unwrap_or_else(|missing| match missing.download {
+        Some(problem) => panic!("DOWNLOAD FAILED, nothing is wrong with the driver: {} ({problem:?})", problem.text()),
+        None => panic!("{}", missing.error),
+    });
+    println!("driver: {} from {:?} after {:?}", found.name, found.source, start.elapsed());
     let from_package = matches!(found.source, Source::Package(_));
     let setup = Setup {
         model: model.clone(),
@@ -156,14 +151,39 @@ fn system_class_driver_speaks_our_raster_language() {
     drop(found);
 }
 
-fn list_brother_entries() {
-    for entry in std::fs::read_dir(windows_dir().join("INF")).unwrap().flatten() {
-        let bytes = std::fs::read(entry.path()).unwrap_or_default();
-        if super::super::package::mentions(&bytes, "Brother") {
-            let inf = super::super::inf::Inf::parse(&super::super::inf::decode(&bytes));
-            println!("  {}: {:?}", entry.file_name().display(), inf.models(arch(), windows_build()));
-        }
+#[test]
+#[ignore = "downloads from Microsoft; for CI only"]
+fn system_takes_only_the_known_file() {
+    let _gate = Cleanup::start("SwiftPrint CI Download");
+    let real = cabinet(Arch::X64).unwrap();
+    let other = |url: &'static str, size: u32, sha256: &'static str| -> &'static Cabinet {
+        Box::leak(Box::new(Cabinet { url, size, sha256 }))
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let fetch = |file: &'static Cabinet| {
+        let result = runtime.block_on(microsoft::fetch(file, &CancellationToken::new()));
+        result.map(|f| f.path.clone()).map_err(|p| p.expect("nobody cancelled"))
+    };
+    let zeros = "0000000000000000000000000000000000000000000000000000000000000000";
+    // The right file under a wrong fingerprint, a file that is longer than announced, no file.
+    assert!(matches!(fetch(other(real.url, real.size, zeros)), Err(Problem::Changed(_))));
+    assert!(matches!(fetch(other(real.url, 1000, real.sha256)), Err(Problem::Changed(_))));
+    let gone = "https://catalog.s.download.windowsupdate.com/d/msdownload/update/driver/drvs/2018/06/swiftprint-no-such-file.cab";
+    let answer = fetch(other(gone, real.size, real.sha256));
+    assert!(matches!(answer, Err(Problem::Gone(400..=599))), "{answer:?}");
+    // Not even asked for: another host, an open connection.
+    for url in ["https://example.com/a.cab", "http://catalog.s.download.windowsupdate.com/a.cab"] {
+        assert!(matches!(fetch(other(url, real.size, real.sha256)), Err(Problem::Other(_))));
     }
+    // A cancelled download ends at once.
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let start = Instant::now();
+    assert!(matches!(runtime.block_on(microsoft::fetch(real, &cancel)), Err(None)));
+    assert!(start.elapsed() < Duration::from_millis(300));
+    // And the real one arrives; its folder is gone as soon as nobody holds it.
+    let path = fetch(real).unwrap_or_else(|p| panic!("DOWNLOAD FAILED: {} ({p:?})", p.text()));
+    assert!(!path.exists());
 }
 
 /// Prints the job's text part and keeps the whole of it.

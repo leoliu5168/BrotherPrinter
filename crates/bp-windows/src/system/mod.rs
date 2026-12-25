@@ -4,8 +4,10 @@
 //! Word and browsers print through a Windows queue, and that queue is what gets installed, checked
 //! and repaired here.
 //!
-//! - `inf`, `model`, `package`, `task`: decisions and formats, tested on every system
+//! - `fetch`, `inf`, `model`, `package`, `task`: decisions and formats, tested on every system
 //! - `win`: the Win32 side
+#[cfg(any(windows, test))]
+mod fetch;
 #[cfg(any(windows, test))]
 mod inf;
 // Elsewhere only the tests use it, and not all of it.

@@ -1,5 +1,5 @@
 //! Finding a driver for the machine without admin rights: in Windows, in a folder or file the user
-//! chose, in the download folder, and last Windows' own class driver.
+//! chose, in the download folder, and last the class driver from Windows or Microsoft.
 //!
 //! How a Brother .exe is opened, honestly:
 //! 1. The file is locked against changes and must carry a valid signature of Brother Industries.
@@ -11,12 +11,15 @@
 //!    if double-clicked, and we wait until the driver has arrived.
 //!
 //! Which of these applies to the current DCP-1610W package has not been seen on a real PC.
+use super::super::fetch::{self, Problem};
 use super::super::model::{Model, CLASS_DRIVER};
 use super::super::package::{
     self, has_extension, looks_like_package, search, unpack_driver, Archive, Found, Kind, Slice, Wanted, Zip,
 };
 use super::super::task::{is_local_inf, is_published_inf, Source};
-use super::{arch, capped, elevate, error, file_error, spooler, system_dir, trust, windows_build, windows_dir, TempDir, Wide};
+use super::{
+    arch, capped, elevate, error, file_error, microsoft, spooler, system_dir, trust, windows_build, windows_dir, TempDir, Wide,
+};
 use bp_types::{AppError, CancellationToken, ErrorCode, Result};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
@@ -63,42 +66,86 @@ fn wanted(model: &Model) -> Wanted<'_> {
 /// What the user should read while this takes long.
 pub type Say<'a> = &'a (dyn Fn(&str) + Sync);
 
+/// No driver anywhere, and why Microsoft's could not be had either.
+pub struct NotFound {
+    pub error: AppError,
+    pub download: Option<Problem>,
+}
+
+impl From<AppError> for NotFound {
+    fn from(error: AppError) -> Self {
+        Self { error, download: None }
+    }
+}
+
 /// Looks in Windows, in what the user chose, in the download folder, and takes the first driver
-/// made for the model. Only without one Windows' class driver for these machines is good enough.
-///
-/// The class driver came with Windows until Windows 10 1803. Newer ones get it from Windows Update,
-/// and only for a device that Plug and Play has found; there is no documented way for a program to
-/// ask for it. So it is used when it is there: kept by an upgrade, installed for another Brother
-/// machine, or in the .cab from Microsoft's Update Catalog that the user chose.
-pub async fn find(model: &Model, chosen: Option<&Path>, cancel: &CancellationToken, say: Say<'_>) -> Result<Driver> {
-    let spare = match in_windows(model).await {
+/// made for the model. Without one, the class driver for these machines is good enough: from this
+/// Windows if it is there (kept by an upgrade, or installed for another Brother machine), else
+/// from Microsoft (see `fetch`).
+pub async fn find(model: &Model, chosen: Option<&Path>, cancel: &CancellationToken, say: Say<'_>) -> Result<Driver, NotFound> {
+    let mut spare = match in_windows(model).await {
         Some(driver) if !driver.is_class_driver() => return Ok(driver),
         other => other,
     };
-    let (m, path) = (model.clone(), chosen.map(Path::to_path_buf));
-    let searched = capped(Duration::from_secs(10 * 60), move || match &path {
+    if let Some(path) = chosen {
+        let (m, file) = (model.clone(), path.to_path_buf());
         // What the user pointed at is taken seriously: its problems are reported.
-        Some(path) => open_chosen(path, &m),
-        None => Ok(in_downloads(&m)),
-    });
-    let found = tokio::select! {
-        found = searched => found?,
-        _ = cancel.cancelled() => return Err(AppError::cancelled()),
-    };
-    if let (None, Some(path)) = (&found, chosen) {
-        if has_extension(path, "exe") {
-            say("已開啟 Brother 安裝程式，請依畫面完成");
-            return match with_brothers_installer(model, path, cancel).await {
-                Err(e) if e.code == ErrorCode::DriverMissing => spare.ok_or(e),
-                other => other,
-            };
+        match search_for(cancel, move || open_chosen(&file, &m)).await? {
+            Some(driver) if !driver.is_class_driver() => return Ok(driver),
+            Some(driver) => spare = spare.or(Some(driver)),
+            None if has_extension(path, "exe") => {
+                say("已開啟 Brother 安裝程式，請依畫面完成");
+                match with_brothers_installer(model, path, cancel).await {
+                    Err(e) if e.code == ErrorCode::DriverMissing => {}
+                    other => return Ok(other?),
+                }
+            }
+            None => {}
         }
     }
-    match (found, spare) {
-        // In Windows already beats a copy of the same.
-        (Some(found), Some(spare)) if found.is_class_driver() => Ok(spare),
-        (Some(driver), _) | (None, Some(driver)) => Ok(driver),
-        (None, None) => Err(missing(model)),
+    let m = model.clone();
+    match search_for(cancel, move || Ok(in_downloads(&m))).await? {
+        Some(driver) if !driver.is_class_driver() => return Ok(driver),
+        other => spare = spare.or(other),
+    }
+    match spare {
+        Some(driver) => Ok(driver),
+        None => from_microsoft(model, cancel, say).await,
+    }
+}
+
+async fn search_for(
+    cancel: &CancellationToken,
+    work: impl FnOnce() -> Result<Option<Driver>> + Send + 'static,
+) -> Result<Option<Driver>> {
+    tokio::select! {
+        found = capped(Duration::from_secs(10 * 60), work) => found,
+        _ = cancel.cancelled() => Err(AppError::cancelled()),
+    }
+}
+
+/// Downloads the class driver, if it is known to fit the model.
+async fn from_microsoft(model: &Model, cancel: &CancellationToken, say: Say<'_>) -> Result<Driver, NotFound> {
+    let Some(file) = fetch::cabinet(arch()).filter(|_| model.has_class_driver()) else {
+        return Err(missing(model).into());
+    };
+    say(&format!("正在從 Microsoft 下載驅動程式（{}）", file.size_text()));
+    let failed = |problem: Problem| {
+        tracing::warn!("no driver from Microsoft: {problem:?}");
+        let mut error = missing(model);
+        error.detail = format!("{}; {} gave {problem:?}", error.detail, file.url);
+        NotFound { error, download: Some(problem) }
+    };
+    let fetched = match microsoft::fetch(file, cancel).await {
+        Ok(fetched) => fetched,
+        Err(Some(problem)) => return Err(failed(problem)),
+        Err(None) => return Err(AppError::cancelled().into()),
+    };
+    let m = model.clone();
+    // The download is deleted when this closure ends; what is needed has been unpacked by then.
+    match search_for(cancel, move || unpack(&fetched.path, &m)).await? {
+        Some(driver) => Ok(driver),
+        None => Err(failed(Problem::Other("the file could not be unpacked".into()))),
     }
 }
 

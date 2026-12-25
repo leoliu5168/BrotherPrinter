@@ -1,7 +1,9 @@
 //! One-click setup and the repairs, seen from the app. Looking and deciding happens here without
 //! admin rights; one `task::Task` at most goes to the elevated copy, so Windows asks once at most.
+use super::super::fetch::Problem;
 use super::super::model::{clean_name, pick_queue, port_name, Model, Queue, RAW_PORT};
 use super::super::task::{self, Note, Report, Source, Task};
+use super::driver::NotFound;
 use super::{capped, driver, elevate, internal, ipv4, repair, scanner, spooler};
 use bp_types::*;
 use std::net::Ipv4Addr;
@@ -154,7 +156,6 @@ fn explain(e: &AppError) -> Option<&'static str> {
         ErrorCode::CorruptFile => Some("檔案不完整，或沒有 Brother 的數位簽章"),
         ErrorCode::UnsupportedFile => Some("請選擇資料夾、.inf、.zip、.cab 或 Brother 的 .exe"),
         ErrorCode::FileAccess => Some("讀不到這個檔案"),
-        ErrorCode::NotSupportedHere => Some("Brother 沒有提供 ARM 版 Windows 的驅動程式"),
         ErrorCode::Timeout => Some("Windows 列印服務沒有回應"),
         _ => None,
     }
@@ -170,11 +171,15 @@ fn file_name(path: &Path) -> String {
     }
 }
 
-/// "Your file is not it" and "there is nothing here" call for different next steps.
-fn nothing_found(chosen: Option<&Path>) -> String {
-    match chosen {
+/// "Your file is not it", "there is nothing here" and "no internet" call for different next steps.
+fn nothing_found(chosen: Option<&Path>, download: Option<&Problem>) -> String {
+    let here = match chosen {
         Some(path) => format!("「{}」裡沒有這台印表機的驅動程式", file_name(path)),
-        None => "Windows 和下載資料夾裡都沒有找到".into(),
+        None => "這台電腦裡沒有找到".into(),
+    };
+    match download {
+        Some(problem) => format!("{here}；{}", problem.text()),
+        None => here,
     }
 }
 
@@ -209,18 +214,14 @@ pub async fn run_setup(req: &SetupRequest, out: mpsc::Sender<SetupStep>, ctx: &J
     let driver = match driver::find(&target.model, req.driver_path.as_deref(), &ctx.cancel, &say).await {
         Ok(driver) => driver,
         // Not a failure: the caller sends the user to Brother's page and calls again.
-        Err(e) if e.code == ErrorCode::DriverMissing && super::arch() != super::super::inf::Arch::Arm64 => {
-            let detail = nothing_found(req.driver_path.as_deref());
+        Err(NotFound { error, download }) if error.code == ErrorCode::DriverMissing => {
+            let detail = nothing_found(req.driver_path.as_deref(), download.as_ref());
             steps.send(SetupStepId::FindDriver, Warn, Some(&detail)).await;
-            return Err(e);
+            return Err(error);
         }
-        Err(mut e) => {
-            // No download will help there, so do not ask for one.
-            if e.code == ErrorCode::DriverMissing {
-                e.code = ErrorCode::NotSupportedHere;
-            }
-            steps.send(SetupStepId::FindDriver, Fail, explain(&e)).await;
-            return Err(e);
+        Err(NotFound { error, .. }) => {
+            steps.send(SetupStepId::FindDriver, Fail, explain(&error)).await;
+            return Err(error);
         }
     };
     let found = found_text(&driver, req.driver_path.as_deref());
@@ -334,7 +335,8 @@ mod tests {
         assert!(found_text(&class(Source::Installed), None).starts_with("使用 Windows 內建的"));
         assert!(found_text(&class(Source::Store("oem1.inf".into())), chosen).starts_with("「DCP-1610W-inst.zip」裡沒有"));
         assert!(found_text(&class(Source::Package("C:\\x\\a.inf".into())), chosen).starts_with("使用 Microsoft"));
-        assert_ne!(nothing_found(chosen), nothing_found(None));
-        assert!(nothing_found(Some(Path::new(&"長".repeat(200)))).chars().count() < 70);
+        assert_ne!(nothing_found(chosen, None), nothing_found(None, None));
+        assert!(nothing_found(None, Some(&Problem::Gone(404))).ends_with("已經沒有這個檔案"));
+        assert!(nothing_found(Some(Path::new(&"長".repeat(200))), Some(&Problem::Slow)).chars().count() < 90);
     }
 }

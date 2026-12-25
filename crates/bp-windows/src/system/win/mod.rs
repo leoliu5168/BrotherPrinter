@@ -6,6 +6,7 @@ mod checks;
 mod downloads;
 mod driver;
 mod elevate;
+mod microsoft;
 mod repair;
 mod scanner;
 mod service;

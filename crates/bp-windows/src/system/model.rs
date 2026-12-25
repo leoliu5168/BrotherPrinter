@@ -56,6 +56,10 @@ impl Model {
         known.then_some("Brother Laser Type1 Class Driver")
     }
 
+    pub fn has_class_driver(&self) -> bool {
+        self.class_driver().is_some()
+    }
+
     /// How well a driver called `name` fits: 0 is best, None is another machine's driver.
     pub fn rank(&self, name: &str) -> Option<u8> {
         if self.class_driver().is_some_and(|class| class.eq_ignore_ascii_case(name.trim())) {

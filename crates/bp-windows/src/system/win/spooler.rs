@@ -36,6 +36,9 @@ impl Drop for Spool {
     }
 }
 
+/// Changing settings starts with reading them, which the right to manage does not include.
+const READ_AND_MANAGE: PRINTER_ACCESS_RIGHTS = PRINTER_ACCESS_RIGHTS(PRINTER_READ.0 | PRINTER_ACCESS_ADMINISTER.0);
+
 impl Spool {
     /// `name` None is the print server, i.e. this PC.
     pub fn open(name: Option<&str>, access: PRINTER_ACCESS_RIGHTS) -> Result<Self> {
@@ -51,7 +54,8 @@ impl Spool {
         unsafe { SetPrinterW(self.0, 0, None, command) }
     }
 
-    /// Reads the queue's settings, lets `change` replace some, writes them back.
+    /// Reads the queue's settings, lets `change` replace some, writes them back. The handle needs
+    /// `READ_AND_MANAGE`.
     fn update(&self, change: impl FnOnce(&mut PRINTER_INFO_2W)) -> Result<()> {
         let (mut buffer, _) = query(|buf, needed, count| {
             *count = 1;
@@ -171,7 +175,7 @@ pub fn pause(queue: &str) -> Result<()> {
 
 /// Unticks "Use printer offline" and "Pause printing".
 pub fn resume(queue: &Queue) -> Result<()> {
-    let printer = Spool::open(Some(&queue.name), PRINTER_ACCESS_ADMINISTER)?;
+    let printer = Spool::open(Some(&queue.name), READ_AND_MANAGE)?;
     if queue.work_offline {
         printer.update(|p| p.Attributes &= !PRINTER_ATTRIBUTE_WORK_OFFLINE)?;
     }
@@ -183,7 +187,7 @@ pub fn resume(queue: &Queue) -> Result<()> {
 
 #[cfg(test)]
 pub fn set_work_offline(queue: &str) -> Result<()> {
-    let printer = Spool::open(Some(queue), PRINTER_ACCESS_ADMINISTER)?;
+    let printer = Spool::open(Some(queue), READ_AND_MANAGE)?;
     printer.update(|p| p.Attributes |= PRINTER_ATTRIBUTE_WORK_OFFLINE)
 }
 
@@ -192,7 +196,7 @@ pub fn set_work_offline(queue: &str) -> Result<()> {
 pub fn rewire(queue: &str, port: &str, driver: Option<&DriverInfo>) -> Result<()> {
     let port = Wide::new(port);
     let driver = driver.map(|d| (Wide::new(&d.name), Wide::new(&d.processor)));
-    let printer = Spool::open(Some(queue), PRINTER_ACCESS_ADMINISTER)?;
+    let printer = Spool::open(Some(queue), READ_AND_MANAGE)?;
     printer.update(|p| {
         p.pPortName = port.as_pwstr();
         if let Some((name, processor)) = &driver {

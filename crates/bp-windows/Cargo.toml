@@ -49,6 +49,7 @@ features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Printing",
+    "Win32_Networking_WinHttp",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_Cryptography_Sip",
