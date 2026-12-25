@@ -183,8 +183,9 @@ fn prints_a_document(queue: &'static str, downloads: Downloads, expected: &str, 
         port: PORT.into(),
         driver: found.name.clone(),
         source: found.source.clone(),
+        scanner: None,
     };
-    let (info, _) = repair::install_driver(&setup).unwrap();
+    let (info, _) = repair::install_driver(&setup, &mut None).unwrap();
     println!("installed after {:?}: {info:?}", start.elapsed());
 
     let bytes = capture(queue, &info, Content::Document);

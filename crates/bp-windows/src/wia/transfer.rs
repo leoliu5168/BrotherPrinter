@@ -179,6 +179,16 @@ fn failed(what: &str, e: &windows::core::Error) -> AppError {
     AppError::new(error_code(e.code().0), format!("{what}: {:#010x} {}", e.code().0, e.message().trim()))
 }
 
+/// The names of all scanners that programs can use now. Blocks; needs no apartment.
+pub fn names() -> Result<Vec<String>> {
+    let _com = Apartment::enter()?;
+    // SAFETY: a plain COM call.
+    let manager: IWiaDevMgr2 =
+        unsafe { CoCreateInstance(&WiaDevMgr2, None, CLSCTX_LOCAL_SERVER) }.map_err(|e| failed("the scanner service", &e))?;
+    let found = list(&manager, WIA_DEVINFO_ENUM_LOCAL as i32).map_err(|e| failed("listing scanners", &e))?;
+    Ok(found.into_iter().map(|s| s.name).collect())
+}
+
 fn find(manager: &IWiaDevMgr2, ip: IpAddr) -> Result<Scanner> {
     let mut all = Vec::new();
     // Those that are switched on come first. The full list has the others too, and then opening it

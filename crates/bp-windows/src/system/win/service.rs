@@ -139,6 +139,20 @@ pub fn restart(between: impl FnOnce() -> Result<()>) -> Result<()> {
     result
 }
 
+/// "Windows Image Acquisition", which lets programs scan. Starts it if it was not running.
+pub fn restart_scanning() -> Result<()> {
+    let service = Service::open("StiSvc", SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_START)?;
+    service.request_stop()?;
+    if !service.wait_for(SERVICE_STOPPED, Duration::from_secs(20))? {
+        return Err(internal("the scanner service does not stop"));
+    }
+    if service.start(Duration::from_secs(15))? {
+        Ok(())
+    } else {
+        Err(AppError::new(ErrorCode::Timeout, "the scanner service did not start within 15 s"))
+    }
+}
+
 fn running_dependents(spooler: &Service) -> Result<Vec<String>> {
     let (mut needed, mut count) = (0u32, 0u32);
     let ask = |buffer: Option<*mut ENUM_SERVICE_STATUSW>, size, needed: &mut u32, count: &mut u32| unsafe {

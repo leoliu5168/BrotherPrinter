@@ -46,6 +46,9 @@ pub struct Setup {
     pub port: String,
     pub driver: String,
     pub source: Source,
+    /// Where the scanner's driver is, None to leave scanning alone. `Installed`: the device is there
+    /// and only needs its settings.
+    pub scanner: Option<Source>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,13 +79,10 @@ impl Task {
                 ("reconnect", [on_queue(queue, model, ip), vec![port.clone()]].concat())
             }
             Task::Setup(s) => {
-                let (kind, inf) = match &s.source {
-                    Source::Installed => ("installed", String::new()),
-                    Source::Store(inf) => ("store", inf.clone()),
-                    Source::Package(inf) => ("package", inf.clone()),
-                };
                 let ip = s.ip.to_string();
-                let fields = [&s.name, s.model.as_str(), &ip, &s.port, &s.driver, kind, &inf];
+                let (kind, inf) = words_of(Some(&s.source));
+                let (scan_kind, scan_inf) = words_of(s.scanner.as_ref());
+                let fields = [&s.name, s.model.as_str(), &ip, &s.port, &s.driver, kind, inf, scan_kind, scan_inf];
                 ("setup", fields.into_iter().map(String::from).collect())
             }
         }
@@ -99,22 +99,38 @@ impl Task {
             ("reconnect", [q, m, ip, p]) => {
                 Task::Reconnect { queue: queue(q)?, model: Model::parse(m)?, ip: address(ip)?, port: port(p)? }
             }
-            ("setup", [name, m, ip, p, driver, kind, inf]) => {
+            ("setup", [name, m, ip, p, driver, kind, inf, scan_kind, scan_inf]) => {
                 let model = Model::parse(m)?;
                 // Only ever a driver for this very machine.
                 model.rank(driver).filter(|_| is_valid_name(driver))?;
-                let source = match *kind {
-                    "installed" if inf.is_empty() => Source::Installed,
-                    "store" if is_published_inf(inf) => Source::Store(inf.to_string()),
-                    "package" if is_local_inf(inf) => Source::Package(inf.to_string()),
-                    _ => return None,
-                };
+                let source = source_of(kind, inf)??;
+                let scanner = source_of(scan_kind, scan_inf)?;
                 let driver = driver.to_string();
-                Task::Setup(Setup { model, ip: address(ip)?, name: queue(name)?, port: port(p)?, driver, source })
+                Task::Setup(Setup { model, ip: address(ip)?, name: queue(name)?, port: port(p)?, driver, source, scanner })
             }
             _ => return None,
         })
     }
+}
+
+fn words_of(source: Option<&Source>) -> (&'static str, &str) {
+    match source {
+        None => ("none", ""),
+        Some(Source::Installed) => ("installed", ""),
+        Some(Source::Store(inf)) => ("store", inf),
+        Some(Source::Package(inf)) => ("package", inf),
+    }
+}
+
+/// The outer None: not a source at all.
+fn source_of(kind: &str, inf: &str) -> Option<Option<Source>> {
+    Some(match kind {
+        "none" if inf.is_empty() => None,
+        "installed" if inf.is_empty() => Some(Source::Installed),
+        "store" if is_published_inf(inf) => Some(Source::Store(inf.to_string())),
+        "package" if is_local_inf(inf) => Some(Source::Package(inf.to_string())),
+        _ => return None,
+    })
 }
 
 /// A plain file name in Windows' INF folder, which only administrators can write to.
@@ -210,6 +226,8 @@ fn unescape(text: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
     Step(SetupStepId, CheckOutcome, Note),
+    /// The printer is fine, scanning for other programs is not. Setup goes on.
+    NoScanner(ErrorCode, String),
     Done,
     Failed(ErrorCode, String),
 }
@@ -222,8 +240,12 @@ pub enum Note {
     Repaired,
 }
 
-const STEPS: [(SetupStepId, &str); 3] =
-    [(SetupStepId::InstallDriver, "driver"), (SetupStepId::CreatePort, "port"), (SetupStepId::AddPrinter, "printer")];
+const STEPS: [(SetupStepId, &str); 4] = [
+    (SetupStepId::InstallDriver, "driver"),
+    (SetupStepId::CreatePort, "port"),
+    (SetupStepId::AddPrinter, "printer"),
+    (SetupStepId::InstallScanner, "scanner"),
+];
 const OUTCOMES: [(CheckOutcome, &str); 3] =
     [(CheckOutcome::Running, "running"), (CheckOutcome::Pass, "pass"), (CheckOutcome::Fail, "fail")];
 const NOTES: [(Note, &str); 3] = [(Note::None, "none"), (Note::AlreadyThere, "already"), (Note::Repaired, "repaired")];
@@ -247,6 +269,16 @@ fn meaning<T: Copy>(table: &[(T, &'static str)], word: &str) -> Option<T> {
     table.iter().find(|(_, w)| *w == word).map(|(v, _)| *v)
 }
 
+fn with_detail(what: &str, code: ErrorCode, detail: &str) -> String {
+    format!("{what} {} {}", word(&CODES, code), escape(&detail.chars().take(MAX_DETAIL).collect::<String>()))
+}
+
+fn detail_of(field: &str) -> Option<String> {
+    let detail = unescape(field)?;
+    let clean = detail.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    (detail.chars().count() <= MAX_DETAIL).then_some(clean)
+}
+
 impl Report {
     pub fn to_line(&self) -> String {
         match self {
@@ -254,9 +286,8 @@ impl Report {
                 format!("step {} {} {}", word(&STEPS, *id), word(&OUTCOMES, *outcome), word(&NOTES, *note))
             }
             Report::Done => "done".into(),
-            Report::Failed(code, detail) => {
-                format!("failed {} {}", word(&CODES, *code), escape(&detail.chars().take(MAX_DETAIL).collect::<String>()))
-            }
+            Report::Failed(code, detail) => with_detail("failed", *code, detail),
+            Report::NoScanner(code, detail) => with_detail("no-scanner", *code, detail),
         }
     }
 
@@ -266,14 +297,8 @@ impl Report {
                 Report::Step(meaning(&STEPS, id)?, meaning(&OUTCOMES, outcome)?, meaning(&NOTES, note)?)
             }
             ["done"] => Report::Done,
-            ["failed", code, detail] => {
-                let detail = unescape(detail)?;
-                if detail.chars().count() > MAX_DETAIL {
-                    return None;
-                }
-                let detail = detail.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-                Report::Failed(meaning(&CODES, code)?, detail)
-            }
+            ["failed", code, detail] => Report::Failed(meaning(&CODES, code)?, detail_of(detail)?),
+            ["no-scanner", code, detail] => Report::NoScanner(meaning(&CODES, code)?, detail_of(detail)?),
             _ => return None,
         })
     }
@@ -295,6 +320,7 @@ mod tests {
             name: "客廳的 Brother DCP-1610W".into(),
             port: "SwiftPrint-0080927AF1C2".into(),
             driver: "Brother DCP-1610W series".into(),
+            scanner: Some(source.clone()),
             source,
         })
     }
@@ -316,7 +342,9 @@ mod tests {
             setup(Source::Store("prnbr_cl-1.inf".into())),
             setup(Source::Package("C:\\Users\\小明 & co\\下載\\DCP 1610W\\32_64\\BRPRM14A.INF".into())),
         ];
-        for task in tasks {
+        let Task::Setup(printer_only) = setup(Source::Installed) else { unreachable!("setup makes a setup") };
+        let printer_only = Task::Setup(Setup { scanner: None, ..printer_only });
+        for task in tasks.into_iter().chain([printer_only]) {
             let line = encode(&caller(), &task).unwrap();
             assert!(line.bytes().all(|b| b.is_ascii_alphanumeric() || b" -.~".contains(&b)), "{line}");
             assert_eq!(decode(&args(&line)), Some((caller(), task)));
@@ -332,7 +360,7 @@ mod tests {
             bad[i] = value.into();
             decode(&bad)
         };
-        // version, pipe, pid, verb, name, model, ip, port, driver, kind, inf
+        // version, pipe, pid, verb, name, model, ip, port, driver, kind, inf, scanner's kind, its inf
         for (i, value) in [
             (0, "2"),
             (1, "0123456789ABCDEF0123456789ABCDEF"),
@@ -372,6 +400,12 @@ mod tests {
             (10, "oem1.exe"),
             (10, ".inf"),
             (10, "C~003a~005cx~005coem1.inf"),
+            (9, "none"),
+            (11, "none"),
+            (11, "installed"),
+            (11, "service"),
+            (12, "~"),
+            (12, "~002e~002e~005coem1.inf"),
         ] {
             assert_eq!(with(i, value), None, "argument {i} = {value}");
         }
@@ -423,6 +457,7 @@ mod tests {
             Report::Done,
             Report::Failed(ErrorCode::DriverMissing, "0xE000022F 沒有簽章".into()),
             Report::Failed(ErrorCode::Internal, String::new()),
+            Report::NoScanner(ErrorCode::Timeout, "WIA 不理人".into()),
         ];
         for report in reports {
             assert_eq!(Report::from_line(&report.to_line()), Some(report));

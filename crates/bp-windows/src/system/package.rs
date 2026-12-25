@@ -4,7 +4,7 @@
 //! and could not be checked for the DCP-1610W, so nothing is assumed: the file is searched for a
 //! ZIP, CAB or 7-Zip archive, and that archive is unpacked by us. No code from the package runs for
 //! that. What cannot be unpacked this way is left to the user and Brother's own installer.
-use super::inf::{decode, Arch, Inf};
+use super::inf::{decode, Inf, Windows};
 use super::model::Model;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -245,12 +245,17 @@ pub fn mentions(bytes: &[u8], word: &str) -> bool {
     contains(word.as_bytes()) || contains(&wide)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Printer,
+    Scanner,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Wanted<'a> {
+    pub part: Part,
     pub model: &'a Model,
-    pub arch: Arch,
-    /// Windows build number.
-    pub build: u32,
+    pub windows: Windows,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,7 +263,9 @@ pub struct Found {
     pub inf: PathBuf,
     /// The signed list of the package's files, if it lies next to the INF.
     pub catalog: Option<PathBuf>,
+    /// The driver's name; for a scanner that of the device.
     pub driver: String,
+    /// See `Model::rank`; always 0 for a scanner, which is chosen by its hardware id.
     pub rank: u8,
 }
 
@@ -268,17 +275,24 @@ pub fn read_inf(path: &Path, wanted: Wanted, complete: bool) -> Option<Found> {
         return None;
     }
     let inf = Inf::parse(&decode(&std::fs::read(path).ok()?));
-    if !inf.is_printer() {
-        return None;
-    }
-    let models = inf.models(wanted.arch, wanted.build);
-    let (rank, driver) = wanted.model.best(&models)?;
-    let catalog = inf.catalog(wanted.arch).and_then(|name| Some(path.parent()?.join(safe_relative(&name)?)));
+    let (rank, driver) = match wanted.part {
+        Part::Printer if inf.is_printer() => {
+            let names = inf.models(wanted.windows);
+            wanted.model.best(&names).map(|(rank, name)| (rank, name.clone()))?
+        }
+        Part::Scanner if inf.is_scanner() => {
+            let id = wanted.model.network_scanner_id()?;
+            let is_ours = |ids: &Vec<String>| ids.iter().any(|i| i.eq_ignore_ascii_case(id));
+            (0, inf.devices(wanted.windows).into_iter().find(|(_, ids)| is_ours(ids))?.0)
+        }
+        _ => return None,
+    };
+    let catalog = inf.catalog(wanted.windows.arch).and_then(|name| Some(path.parent()?.join(safe_relative(&name)?)));
     let catalog = catalog.filter(|c| c.is_file());
     if complete && catalog.is_none() {
         return None;
     }
-    Some(Found { inf: path.to_path_buf(), catalog, driver: driver.clone(), rank })
+    Some(Found { inf: path.to_path_buf(), catalog, driver, rank })
 }
 
 /// The best driver INF in a folder. Does not follow links; `depth` 0 means only `dir` itself.
@@ -343,7 +357,8 @@ fn parts(path: &Path) -> Vec<String> {
 
 #[cfg(test)]
 pub mod tests {
-    use super::super::inf::tests::SAMPLE;
+    use super::super::inf::tests::{SAMPLE, SCANNER};
+    use super::super::inf::Arch;
     use super::*;
     use std::io::{Cursor, Write};
 
@@ -351,7 +366,7 @@ pub mod tests {
         Model::of_printer("DCP-1610W")
     }
     fn wanted(model: &Model) -> Wanted<'_> {
-        Wanted { model, arch: Arch::X64, build: 19045 }
+        Wanted { part: Part::Printer, model, windows: Windows { arch: Arch::X64, build: 19045, server: false } }
     }
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("bp-package-{name}-{}", std::process::id()));
@@ -482,6 +497,24 @@ pub mod tests {
     }
 
     #[test]
+    fn printer_and_scanner_are_told_apart_in_one_folder() {
+        let dir = temp("both");
+        let m = model();
+        for (name, body) in [("p.inf", SAMPLE), ("s.inf", SCANNER), ("BRPRM14A.CAT", "x"), ("brimm14a.cat", "x")] {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        let scanner = Wanted { part: Part::Scanner, ..wanted(&m) };
+        assert_eq!(search(&dir, 0, wanted(&m), true).unwrap().driver, "Brother DCP-1610W series");
+        let found = search(&dir, 0, scanner, true).unwrap();
+        assert_eq!((found.driver.as_str(), found.inf), ("Brother DCP-1610W LAN", dir.join("s.inf")));
+        let sister = Model::parse("DCP-1610NW").unwrap();
+        assert_eq!(search(&dir, 0, Wanted { model: &sister, ..scanner }, true).unwrap().driver, "Brother DCP-1610NW LAN");
+        let other = Model::parse("DCP-1602").unwrap();
+        assert_eq!(search(&dir, 0, Wanted { model: &other, ..scanner }, true), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_quick_look_finds_the_maker_in_both_encodings() {
         let wide: Vec<u8> = SAMPLE.encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert!(mentions(SAMPLE.as_bytes(), "Brother") && mentions(&wide, "Brother"));
@@ -518,11 +551,12 @@ pub mod tests {
         let dir = temp("cat");
         let m = model();
         std::fs::write(dir.join("a.INF"), SAMPLE).unwrap();
-        assert!(search(&dir, 0, wanted(&m), false).is_some());
+        let here = wanted(&m);
+        assert!(search(&dir, 0, here, false).is_some());
         assert_eq!(search(&dir, 0, wanted(&m), true), None);
         std::fs::write(dir.join("BRPRM14A.CAT"), "x").unwrap();
         assert!(search(&dir, 0, wanted(&m), true).is_some());
-        assert_eq!(search(&dir, 0, Wanted { arch: Arch::Arm64, ..wanted(&m) }, true), None);
+        assert_eq!(search(&dir, 0, Wanted { windows: Windows { arch: Arch::Arm64, ..here.windows }, ..here }, true), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

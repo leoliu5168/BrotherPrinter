@@ -2,11 +2,13 @@
 //! app itself when that already has admin rights) and trusts nothing it is told: a queue is only
 //! touched if it is our printer's, a driver only installed if its INF names our machine.
 use super::super::model::{free_name, names_other_address, pick_reusable, Link, Model, Queue};
-use super::super::package::{read_inf, Found, Wanted};
+use super::super::package::{read_inf, Found, Part, Wanted};
 use super::super::task::{Note, Report, Setup, Source, Task};
 use super::elevate::Security;
 use super::spooler::DriverInfo;
-use super::{arch, error, file_error, internal, random_id, service, spooler, trust, windows_build, windows_dir, within, Wide};
+use super::{
+    arch, error, file_error, internal, random_id, scanner, service, spooler, this_windows, trust, windows_dir, within, Wide,
+};
 use bp_types::{AppError, CheckOutcome, ErrorCode, Result, SetupStepId};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -32,7 +34,9 @@ pub fn perform(task: &Task, tell: Tell) -> Result<()> {
         }
         Task::Reconnect { queue, model, ip, port } => {
             service::ensure_running()?;
-            reconnect(&own_queue(queue, model, *ip)?, model, *ip, port)
+            reconnect(&own_queue(queue, model, *ip)?, model, *ip, port)?;
+            // The scanner of the same machine has moved with it.
+            scanner::follow(&scanner::Target { model: model.clone(), ip: *ip })
         }
         Task::Setup(setup) => set_up(setup, tell),
     }
@@ -159,10 +163,12 @@ pub fn reconnect(queue: &Queue, model: &Model, ip: Ipv4Addr, new_port: &str) -> 
 
 /// Safe to repeat: whatever is there already is kept or repaired, never doubled.
 fn set_up(setup: &Setup, tell: Tell) -> Result<()> {
+    // Printer and scanner usually come in one package, which is copied once.
+    let mut staging = None;
     let driver = step(SetupStepId::InstallDriver, tell, || {
         service::ensure_running()?;
         insist(Duration::from_secs(15), spooler::ping)?;
-        install_driver(setup)
+        install_driver(setup, &mut staging)
     })?;
     let (port, existing) = step(SetupStepId::CreatePort, tell, || {
         let queues = insist(CALL, spooler::queues)?;
@@ -208,7 +214,17 @@ fn set_up(setup: &Setup, tell: Tell) -> Result<()> {
             use_a4(&name);
             Ok(((), Note::None))
         }
-    })
+    })?;
+    if let Some(source) = &setup.scanner {
+        tell(Report::Step(SetupStepId::InstallScanner, CheckOutcome::Running, Note::None))?;
+        // The printer is done and stays, whatever happens here.
+        tell(match install_scanner(setup, source, &mut staging) {
+            Ok(true) => Report::Step(SetupStepId::InstallScanner, CheckOutcome::Pass, Note::AlreadyThere),
+            Ok(false) => Report::Step(SetupStepId::InstallScanner, CheckOutcome::Pass, Note::None),
+            Err(e) => Report::NoScanner(e.code, e.detail),
+        })?;
+    }
+    Ok(())
 }
 
 /// The first queue of a driver loads it, which takes its time on a slow disk.
@@ -240,7 +256,7 @@ fn step<T>(id: SetupStepId, tell: Tell, work: impl FnOnce() -> Result<(T, Note)>
 /// How long Windows may take, including its own question whether to trust the driver's publisher.
 const DRIVER: Duration = Duration::from_secs(5 * 60);
 
-pub fn install_driver(setup: &Setup) -> Result<(DriverInfo, Note)> {
+pub fn install_driver(setup: &Setup, staging: &mut Option<Staging>) -> Result<(DriverInfo, Note)> {
     let installed = || -> Result<Option<DriverInfo>> {
         let drivers = insist(CALL, || spooler::drivers(arch()))?;
         Ok(drivers.into_iter().find(|d| d.name == setup.driver))
@@ -253,7 +269,7 @@ pub fn install_driver(setup: &Setup) -> Result<(DriverInfo, Note)> {
         Source::Installed => return Err(AppError::new(ErrorCode::DriverMissing, format!("{name} is not installed"))),
         Source::Store(published) => {
             let inf = windows_dir().join("INF").join(published);
-            check_inf(&inf, setup)?;
+            check_inf(&inf, setup, Part::Printer)?;
             let stored = driver_store_path(&inf);
             let added = published.starts_with("oem");
             within(DRIVER, move || match stored.and_then(|inf| spooler::install_driver(Some(&inf), &name, arch())) {
@@ -263,12 +279,7 @@ pub fn install_driver(setup: &Setup) -> Result<(DriverInfo, Note)> {
             })?;
         }
         Source::Package(inf) => {
-            // Work on a copy that only administrators can change. What is checked is what is used.
-            let staged = Staging::copy_of(Path::new(inf))?;
-            let found = check_inf(&staged.inf, setup)?;
-            let catalog = found.catalog.ok_or_else(|| AppError::new(ErrorCode::CorruptFile, "no signed catalog"))?;
-            trust::require_driver_catalog(&catalog)?;
-            let inf = staged.inf.clone();
+            let inf = checked_copy(Path::new(inf), setup, Part::Printer, staging)?;
             within(DRIVER, move || {
                 let stored = spooler::upload_driver(&inf, arch())?;
                 spooler::install_driver(Some(&stored), &name, arch())
@@ -279,12 +290,45 @@ pub fn install_driver(setup: &Setup) -> Result<(DriverInfo, Note)> {
     Ok((driver, Note::None))
 }
 
-/// The INF must be a printer driver for this very model and this Windows.
-fn check_inf(inf: &Path, setup: &Setup) -> Result<Found> {
-    let wanted = Wanted { model: &setup.model, arch: arch(), build: windows_build() };
-    read_inf(inf, wanted, false)
-        .filter(|found| found.driver == setup.driver)
-        .ok_or_else(|| AppError::new(ErrorCode::DriverMissing, format!("{} does not install {}", inf.display(), setup.driver)))
+/// True: the device was there and has been brought up to date.
+fn install_scanner(setup: &Setup, source: &Source, staging: &mut Option<Staging>) -> Result<bool> {
+    let inf = match source {
+        Source::Installed => None,
+        Source::Store(published) => {
+            let inf = windows_dir().join("INF").join(published);
+            check_inf(&inf, setup, Part::Scanner)?;
+            Some(inf)
+        }
+        Source::Package(inf) => Some(checked_copy(Path::new(inf), setup, Part::Scanner, staging)?),
+    };
+    let target = scanner::Target { model: setup.model.clone(), ip: setup.ip };
+    within(DRIVER, move || scanner::install(&target, inf.as_deref()))
+}
+
+/// An INF in a copy of its package that only administrators can change: what is checked is what is
+/// used. The package must carry a trusted catalog.
+fn checked_copy(inf: &Path, setup: &Setup, part: Part, staging: &mut Option<Staging>) -> Result<PathBuf> {
+    let (Some(folder), Some(name)) = (inf.parent(), inf.file_name()) else {
+        return Err(AppError::new(ErrorCode::FileAccess, "not a file path"));
+    };
+    let staged = match staging.take().filter(|s| s.source == folder) {
+        Some(same) => staging.insert(same),
+        None => staging.insert(Staging::copy_of(folder)?),
+    };
+    let inf = staged.dir.join(name);
+    let found = check_inf(&inf, setup, part)?;
+    let catalog = found.catalog.ok_or_else(|| AppError::new(ErrorCode::CorruptFile, "no signed catalog"))?;
+    trust::require_driver_catalog(&catalog)?;
+    Ok(inf)
+}
+
+/// The INF must be a driver for this very model and this Windows, and a printer's the one announced.
+fn check_inf(inf: &Path, setup: &Setup, part: Part) -> Result<Found> {
+    let wanted = Wanted { part, model: &setup.model, windows: this_windows() };
+    read_inf(inf, wanted, false).filter(|found| part == Part::Scanner || found.driver == setup.driver).ok_or_else(|| {
+        let what = if part == Part::Scanner { "the scanner" } else { &setup.driver };
+        AppError::new(ErrorCode::DriverMissing, format!("{} does not install {what} here", inf.display()))
+    })
 }
 
 /// Where Windows keeps the package that it lists as this INF.
@@ -298,23 +342,20 @@ pub fn driver_store_path(inf: &Path) -> Result<PathBuf> {
 }
 
 /// A private copy of a driver package.
-struct Staging {
+pub struct Staging {
+    source: PathBuf,
     dir: PathBuf,
-    inf: PathBuf,
 }
 
 impl Staging {
-    fn copy_of(inf: &Path) -> Result<Self> {
-        let (Some(source), Some(name)) = (inf.parent(), inf.file_name()) else {
-            return Err(AppError::new(ErrorCode::FileAccess, "not a file path"));
-        };
+    fn copy_of(source: &Path) -> Result<Self> {
         let dir = windows_dir().join("Temp").join(format!("SwiftPrint-{}", random_id()));
         // Full control for Windows and administrators, nothing for anybody else, not even through
         // being the owner. CreateDirectory fails if the name exists, so nobody can prepare it.
         let security = Security::from_sddl("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)")?;
         let wide = Wide::path(&dir);
         unsafe { CreateDirectoryW(wide.ptr(), Some(&security.attributes())) }.map_err(|e| error("CreateDirectory", &e))?;
-        let staged = Self { inf: dir.join(name), dir };
+        let staged = Self { source: source.to_path_buf(), dir };
         let mut room = Room { files: 5_000, bytes: 1 << 30 };
         copy_tree(source, &staged.dir, 6, &mut room).map_err(|e| file_error(source, &e))?;
         Ok(staged)

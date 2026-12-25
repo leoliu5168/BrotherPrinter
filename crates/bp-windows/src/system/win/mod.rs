@@ -24,7 +24,7 @@ pub use downloads::watch_downloads;
 pub use elevate::maybe_run_elevated_task;
 pub use setup::{apply_fix, run_setup};
 
-use super::inf::Arch;
+use super::inf::{Arch, Windows};
 use bp_types::{AppError, ErrorCode, Printer, Result};
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr};
@@ -35,13 +35,15 @@ use std::sync::mpsc;
 use std::time::Duration;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{
-    RegGetValueW, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegGetValueW, HKEY, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::SystemInformation::{
     GetSystemDirectoryW, GetSystemWindowsDirectoryW, IMAGE_FILE_MACHINE, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
+use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
 // ---------------------------------------------------------------- strings ----
 
@@ -209,15 +211,37 @@ fn windows_build() -> u32 {
     text.and_then(|t| t.parse().ok()).unwrap_or(10240)
 }
 
+fn this_windows() -> Windows {
+    let product = registry_text("SYSTEM\\CurrentControlSet\\Control\\ProductOptions", "ProductType");
+    let server = product.is_some_and(|p| !p.eq_ignore_ascii_case("WinNT"));
+    Windows { arch: arch(), build: windows_build(), server }
+}
+
+/// `C:\Program Files`, where only administrators can write.
+fn program_files() -> Result<PathBuf> {
+    known_folder(&FOLDERID_ProgramFiles).ok_or_else(|| internal("no Program Files folder"))
+}
+
+fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+    let folder = OsString::from_wide(unsafe { path.as_wide() }).into();
+    unsafe { CoTaskMemFree(Some(path.0.cast())) };
+    Some(folder)
+}
+
 fn registry_text(key: &str, value: &str) -> Option<String> {
+    registry_text_in(HKEY_LOCAL_MACHINE, key, value)
+}
+
+fn registry_text_in(root: HKEY, key: &str, value: &str) -> Option<String> {
     let mut buffer = [0u16; 1024];
-    registry(key, value, RRF_RT_REG_SZ, buffer.as_mut_ptr().cast(), std::mem::size_of_val(&buffer))?;
+    registry(root, key, value, RRF_RT_REG_SZ, buffer.as_mut_ptr().cast(), std::mem::size_of_val(&buffer))?;
     Some(String::from_utf16_lossy(until_zero(&buffer)))
 }
 
 fn registry_number(key: &str, value: &str) -> Option<u32> {
     let mut number = 0u32;
-    registry(key, value, RRF_RT_REG_DWORD, (&raw mut number).cast(), 4)?;
+    registry(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_DWORD, (&raw mut number).cast(), 4)?;
     Some(number)
 }
 
@@ -228,10 +252,17 @@ fn registry_is_closed(key: &str) -> bool {
     result == ERROR_ACCESS_DENIED
 }
 
-fn registry(key: &str, value: &str, kind: REG_ROUTINE_FLAGS, data: *mut core::ffi::c_void, size: usize) -> Option<()> {
+fn registry(
+    root: HKEY,
+    key: &str,
+    value: &str,
+    kind: REG_ROUTINE_FLAGS,
+    data: *mut core::ffi::c_void,
+    size: usize,
+) -> Option<()> {
     let (key, value) = (Wide::new(key), Wide::new(value));
     let mut size = size as u32;
-    let result = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.ptr(), value.ptr(), kind, None, Some(data), Some(&mut size)) };
+    let result = unsafe { RegGetValueW(root, key.ptr(), value.ptr(), kind, None, Some(data), Some(&mut size)) };
     result.is_ok().then_some(())
 }
 

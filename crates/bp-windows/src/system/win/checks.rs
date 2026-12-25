@@ -1,6 +1,7 @@
 //! The five Windows lines of the check-up. They run side by side, read only, and each gives up
 //! after three seconds, so a hanging spooler costs three seconds and not the whole check.
 use super::super::model::{pick_queue, Job, Link, Model, Queue};
+use super::scanner::State;
 use super::{capped, driver, ipv4, scanner, service, spooler};
 use bp_types::*;
 use std::future::Future;
@@ -30,7 +31,7 @@ pub async fn system_checks(printer: Option<Printer>, out: mpsc::Sender<CheckResu
             check(CheckId::Driver, &out, driver_check(model.clone(), ip)),
             check(CheckId::Queue, &out, queue_check(model.clone(), ip)),
             check(CheckId::PortAddress, &out, port_check(model.clone(), ip)),
-            check(CheckId::ScannerDriver, &out, scanner_check(model.clone())),
+            check(CheckId::ScannerDriver, &out, scanner_check(model.clone(), ip)),
         )
     };
     tokio::select! {
@@ -152,15 +153,28 @@ async fn port_check(model: Model, ip: Option<Ipv4Addr>) -> Verdict {
     }
 }
 
-async fn scanner_check(model: Model) -> Verdict {
-    match capped(LIMIT, move || scanner::device(&model)).await {
-        Ok(Some(name)) => pass(name),
-        // No remedy offered: only Brother's own installer can add it, and this app does not need it.
-        Ok(None) => (CheckOutcome::Warn, Some("本程式可直接掃描；其他程式需要 Brother 安裝程式".into()), None),
+async fn scanner_check(model: Model, ip: Option<Ipv4Addr>) -> Verdict {
+    let look = move || Ok((scanner::state(&model)?, scanner::device(&model)?, scanner::obstacle(&model)));
+    let (state, device, obstacle) = match capped(LIMIT, look).await {
+        Ok(found) => found,
         Err(e) => {
             tracing::warn!("scanner: {e}");
-            SKIPPED
+            return SKIPPED;
         }
+    };
+    let warn = |why: String, fix| (CheckOutcome::Warn, Some(why), fix);
+    match (ip.and_then(|ip| Some((state.stale(ip)?, ip))), device) {
+        // The printer has moved and the scanner's setting has not.
+        (Some((old, new)), _) => warn(format!("{old} → {new}"), Some(FixId::RepairPort)),
+        // Half a device, from an installation that was interrupted or an older version of this app.
+        (None, Some(_)) if ip.is_some_and(|ip| matches!(state, State::Ours { .. }) && !state.is_right_for(ip)) => {
+            warn("掃描器的設定不完整，一鍵安裝可以修好".into(), Some(FixId::RunSetup))
+        }
+        (None, Some(name)) => pass(name),
+        (None, None) => match obstacle {
+            Some(why) => warn(format!("{why}；本程式可直接掃描"), None),
+            None => warn("一鍵安裝可以加入".into(), Some(FixId::RunSetup)),
+        },
     }
 }
 
