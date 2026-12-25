@@ -350,8 +350,8 @@ export const checkCopy = {
   scannerDriver: {
     ask: '掃描器驅動程式',
     pass: '掃描器驅動程式已安裝',
-    warn: '其他程式可能找不到掃描器',
-    fail: '沒有安裝掃描器驅動程式',
+    warn: '其他程式還找不到掃描器',
+    fail: '其他程式還找不到掃描器',
   },
 } satisfies Record<CheckId, { ask: string; pass: string; warn: string; fail: string }>;
 
@@ -401,7 +401,7 @@ export const setupCopy = {
   installDriver: { title: '安裝驅動程式', hint: 'Windows 會詢問是否允許，請按「是」' },
   createPort: { title: '建立網路連線', hint: '告訴 Windows 印表機在哪裡' },
   addPrinter: { title: '加入印表機', hint: '讓 Word、瀏覽器都看得到它' },
-  installScanner: { title: '加入掃描器', hint: '讓其他程式也能掃描' },
+  installScanner: { title: '加入掃描器', hint: '讓小畫家、Windows 掃描等程式也能直接掃描' },
   setDefault: { title: '設為預設印表機', hint: '按下列印時直接選好這台' },
   verify: { title: '最後確認', hint: '確認 Windows 真的能用' },
 } satisfies Record<SetupStepId, Said>;
