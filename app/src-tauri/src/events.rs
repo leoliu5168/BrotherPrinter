@@ -63,6 +63,9 @@ pub async fn forward(app: AppHandle, mut events: mpsc::UnboundedReceiver<Event>)
                         app.shell().working.store(is, Ordering::Relaxed);
                         app.shell().listen(&app);
                         app.device().keep_screen_on(is);
+                        if !is && app.shell().leaving.load(Ordering::Relaxed) {
+                            app.exit(0);
+                        }
                     }
                 }
                 if let Some(job) = throttle.offer(job, Instant::now()) {

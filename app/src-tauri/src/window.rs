@@ -1,6 +1,8 @@
 //! The one window: created hidden, shown when it has something to show, quiet while hidden.
 use crate::{events, ShellExt};
 use bp_types::Theme;
+#[cfg(desktop)]
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, DragDropEvent, Manager, Url, WebviewWindowBuilder, Window, WindowEvent};
@@ -72,6 +74,7 @@ pub fn show(app: &AppHandle) {
 
 #[cfg(desktop)]
 pub fn to_front(app: &AppHandle) {
+    app.shell().leaving.store(false, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.unminimize();
         let _ = window.show();

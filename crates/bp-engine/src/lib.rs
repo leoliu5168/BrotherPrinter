@@ -450,12 +450,24 @@ impl Inner {
     /// Without a driver on this computer the user is sent to Brother's download page; setup goes
     /// on by itself as soon as the package has arrived.
     async fn setup(&self, mut request: SetupRequest, steps: mpsc::Sender<SetupStep>, ctx: &JobCtx) -> Result<()> {
-        let missing = match bp_windows::run_setup(&request, steps.clone(), ctx).await {
+        // What the search said about the driver is worth keeping while we wait.
+        let (tx, mut rx) = mpsc::channel::<SetupStep>(32);
+        let relay = async {
+            let mut found = None;
+            while let Some(step) = rx.recv().await {
+                if step.id == SetupStepId::FindDriver {
+                    found = step.detail.clone();
+                }
+                let _ = steps.send(step).await;
+            }
+            found
+        };
+        let (result, detail) = tokio::join!(bp_windows::run_setup(&request, tx, ctx), relay);
+        let missing = match result {
             Err(e) if e.code == ErrorCode::DriverMissing => e,
             other => return other,
         };
-        let waiting = SetupStep { id: SetupStepId::FindDriver, outcome: CheckOutcome::Warn, detail: None };
-        let _ = steps.send(waiting).await;
+        let _ = steps.send(SetupStep { id: SetupStepId::FindDriver, outcome: CheckOutcome::Warn, detail }).await;
         let watch = ctx.cancel.child_token();
         let _stop = watch.clone().drop_guard();
         let mut packages = bp_windows::watch_downloads(watch);

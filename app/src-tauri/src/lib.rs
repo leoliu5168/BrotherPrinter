@@ -32,6 +32,8 @@ pub(crate) struct Shell {
     waiting: Mutex<Option<Vec<PathBuf>>>,
     pub discovering: AtomicBool,
     pub working: AtomicBool,
+    /// The window was closed while something was still printing: end when that is done.
+    pub leaving: AtomicBool,
 }
 
 /// A poisoned lock only means some other task panicked; the data here is always whole.
@@ -110,6 +112,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         waiting: Mutex::new(Some(Vec::new())),
         discovering: AtomicBool::new(false),
         working: AtomicBool::new(false),
+        leaving: AtomicBool::new(false),
     });
     tauri::async_runtime::spawn(events::forward(app.clone(), events));
 
