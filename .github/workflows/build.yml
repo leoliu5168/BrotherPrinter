@@ -102,8 +102,8 @@ jobs:
           cargo clippy --locked --release --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --locked --release --manifest-path app/src-tauri/Cargo.toml
 
-  windows:
-    name: Windows exe
+  windows-tests:
+    name: Windows tests
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-2025
     timeout-minutes: 90
@@ -154,9 +154,38 @@ jobs:
         env: *fast-link
         run: cargo test --locked --release -p bp-windows -- --ignored --test-threads=1
 
+  # Its own job, so the exe is built while the tests run and a slow test can't take its time.
+  windows:
+    name: Windows exe
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - name: Keep line endings as they are
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            app/src-tauri
+          cache-bin: 'false'
+          cache-on-failure: 'true'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/**/package-lock.json
+
       - name: Build the simulated printer
         if: ${{ !cancelled() }}
-        env: *fast-link
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release -p printer-sim
       - name: Build the exe and the installer
         id: build
