@@ -419,16 +419,24 @@ mod tests {
         assert_eq!(office.documents(), [r"C:\Users\me\letter.docx"]);
     }
 
-    /// Any program of the right name will do to look like one that is already running.
+    /// Not a test, but what a copy of this program does while it poses as PowerPoint.
+    #[test]
+    #[ignore = "needs Windows; run by the Windows CI job"]
+    fn pose() {
+        if std::env::var_os("BP_POSE").is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
     #[test]
     #[ignore = "needs Windows; run by the Windows CI job"]
     fn a_running_powerpoint_is_left_as_it_was() {
         let desk = Desk::new("running");
         let program = desk.0.join("POWERPNT.EXE");
-        let ping = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\ping.exe");
-        fs::copy(ping, &program).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
         let mut running = std::process::Command::new(&program)
-            .args(["-n", "60", "127.0.0.1"])
+            .args(["--ignored", "--exact", "office::export::tests::pose"])
+            .env("BP_POSE", "1")
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
