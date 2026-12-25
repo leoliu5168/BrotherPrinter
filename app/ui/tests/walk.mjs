@@ -113,7 +113,7 @@ async function free(a, name) {
       if (el.matches('.num') && /^\d+$/.test(text) && el.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(el).fontSize)) out.push(`number in two lines: ${text}`);
     }
     // The page in view lies whole between what is above and below it.
-    const track = document.querySelector('.track');
+    const track = document.querySelector('.pages .track');
     if (track && root === document) {
       const t = track.getBoundingClientRect();
       const p = [...track.querySelectorAll('.paper')].map((e) => e.getBoundingClientRect()).find((r) => r.left >= t.left - 1 && r.right <= t.right + 1);
@@ -179,6 +179,33 @@ async function many(size, letters) {
     if (narrow(size)) await page.keyboard.press('Escape');
     await page.waitForTimeout(300);
   };
+
+  const h = await say('scenario=ready');
+  await h.page.waitForSelector('.act.print');
+  await h.page.waitForTimeout(500);
+  await free(h, `${tag}-home`);
+  if (letters === 'normal') {
+    const broken = await h.page.evaluate(() => [...document.querySelectorAll('.act .what')].filter((e) => e.getClientRects().length > 1 || e.offsetHeight > 1.9 * parseFloat(getComputedStyle(e).fontSize)).map((e) => e.textContent));
+    const over = await h.page.evaluate(() => {
+      const [m, t, head] = ['.machine', 'h1', 'header'].map((q) => document.querySelector(`.home ${q}`)?.getBoundingClientRect());
+      return !!m?.height && (m.bottom > t.top + 1 || m.top < head.bottom - 1);
+    });
+    if (over) problems.push(`${tag}: the picture lies on the words`);
+    if (broken.length) problems.push(`${tag}: in two lines on the home screen: ${broken}`);
+  }
+  {
+    const wide = await h.page.evaluate(() => {
+      const [keys, facts] = ['.actions', '.facts'].map((q) => document.querySelector(q).getBoundingClientRect());
+      return keys.top < facts.bottom && keys.bottom > facts.top && keys.right > facts.left;
+    });
+    const off = await h.page.evaluate(() => {
+      const [key, word] = ['.act.print', '.act.print strong'].map((q) => document.querySelector(q).getBoundingClientRect());
+      return Math.abs(key.top + key.bottom - word.top - word.bottom) / 2;
+    });
+    if (off > 2) problems.push(`${tag}: the word for printing is ${off} px off the middle`);
+    if (wide) problems.push(`${tag}: the keys lie on the cards beside them`);
+  }
+  await h.page.close();
 
   const p = await say('scenario=ready&pages=2000&pick=手冊.pdf');
   await nav(p.page, 'print');

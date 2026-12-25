@@ -59,9 +59,9 @@
       {/if}
     </div>
     <div class="actions">
-      <button class="act print" data-act="print" onclick={() => app.go('print')}><span class="tile"><Icon name="print" size={34} /></span><strong>列印</strong><span class="what">文件、照片</span><span class="next"><Icon name="right" size={26} /></span></button>
+      <button class="act print" data-act="print" onclick={() => app.go('print')}><span class="tile"><Icon name="print" size={34} /></span><strong>列印</strong><span class="next"><Icon name="right" size={26} /></span></button>
       <button class="act copy" data-act="copy" onclick={() => app.go('copy')}><span class="tile"><Icon name="copy" size={28} /></span><strong>影印</strong><span class="what">放上原稿就印</span></button>
-      <button class="act scan" data-act="scan" onclick={() => app.go('scan')}><span class="tile"><Icon name="scan" size={28} /></span><strong>掃描</strong><span class="what">存成 PDF 或圖片</span></button>
+      <button class="act scan" data-act="scan" onclick={() => app.go('scan')}><span class="tile"><Icon name="scan" size={28} /></span><strong>掃描</strong><span class="what">PDF 或圖片</span></button>
     </div>
   </section>
 
@@ -120,11 +120,12 @@
     --glow: var(--print-soft);
     position: relative;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr);
     justify-items: center;
     gap: var(--s4);
     padding: var(--s5) var(--gutter) var(--s6);
     min-height: 0;
+    container-type: inline-size;
     background: radial-gradient(closest-side, var(--glow), transparent) 50% 34% / min(150%, 900px) 78% no-repeat;
   }
   .help {
@@ -218,7 +219,7 @@
   }
   .actions {
     display: grid;
-    grid-template-columns: 1.35fr 1fr 1fr;
+    grid-template-columns: 1.6fr 1fr 1fr;
     gap: var(--s3);
     width: min(100%, 700px);
   }
@@ -236,10 +237,21 @@
     transition: transform var(--mid) var(--ease);
     animation: arrive 380ms var(--ease) backwards;
   }
+  /* The words get the whole width of the key and stay on one line. */
+  .act:not(.print) {
+    grid-template-columns: 1fr;
+    row-gap: 2px;
+  }
+  .act:not(.print) .tile {
+    grid-row: auto;
+    margin-bottom: var(--s2);
+  }
+  .what {
+    text-wrap: balance;
+  }
   /* Used most, so it is seen first. */
   .act.print {
     grid-template-columns: auto 1fr auto;
-    column-gap: var(--s4);
     background: linear-gradient(150deg, var(--go-2), var(--go) 70%);
     color: var(--go-ink);
     box-shadow: var(--shadow-go);
@@ -252,13 +264,9 @@
     color: inherit;
   }
   .act.print strong {
-    font-size: var(--t-xl);
-  }
-  .act.print .what {
-    color: inherit;
-    opacity: 0.92;
-    grid-column: 2;
-    grid-row: 2;
+    grid-row: 1 / 3;
+    align-self: center;
+    font-size: calc(var(--t-xl) + 3px);
   }
   .next {
     grid-area: 1 / 3 / 3 / 4;
@@ -446,6 +454,34 @@
       opacity: 0;
     }
   }
+  /* A small window: printing across, the others below it. */
+  @container (max-width: 520px) {
+    .actions {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--s2);
+    }
+    .act {
+      padding: var(--s3);
+    }
+    .act.print {
+      grid-column: 1 / 3;
+    }
+  }
+  /* Low as well: the words and the keys say it all, the picture would lie on them. */
+  @media (min-width: 720px) and (max-height: 660px) {
+    @container (max-width: 520px) {
+      .machine {
+        display: none;
+      }
+      .say {
+        grid-row: 2;
+        align-self: center;
+      }
+      .actions {
+        grid-row: 4;
+      }
+    }
+  }
   @media (max-width: 719.98px) {
     .home {
       display: block;
@@ -473,14 +509,6 @@
     .act.print {
       min-height: 116px;
       padding: var(--s4) var(--s5) var(--s4) var(--s4);
-    }
-    .act:not(.print) {
-      grid-template-columns: 1fr;
-      row-gap: 2px;
-    }
-    .act:not(.print) .tile {
-      grid-row: auto;
-      margin-bottom: var(--s2);
     }
     .facts {
       padding: 0 var(--gutter) var(--s5);

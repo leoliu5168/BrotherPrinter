@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "bp-engine"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bp-net",
  "bp-office",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "bp-net"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bp-types",
  "if-addrs",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "bp-office"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bp-types",
  "comemo",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "bp-print"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bp-types",
  "hayro 0.10.0",
@@ -370,11 +370,11 @@ dependencies = [
 
 [[package]]
 name = "bp-sti"
-version = "0.1.8"
+version = "0.1.9"
 
 [[package]]
 name = "bp-types"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "bp-windows"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bp-print",
  "bp-types",
@@ -2774,7 +2774,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "printer-sim"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "jpeg-encoder",
  "tokio",
