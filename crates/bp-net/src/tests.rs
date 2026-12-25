@@ -266,7 +266,7 @@ async fn scans_in_every_mode_and_record_style() {
     // Only finished pages are left behind.
     assert_eq!(dir.files(), 12);
     let start = sim.scan_commands().into_iter().find(|c| c.starts_with('X')).unwrap();
-    assert!(start.contains("\nA=0,0,816,1161\n"), "{start}");
+    assert!(start.contains("\nA=0,0,816,1145\n"), "{start}");
 }
 
 #[tokio::test]

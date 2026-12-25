@@ -455,6 +455,10 @@ impl Inner {
                     Err(c) if c.code == ErrorCode::Cancelled => Err(c),
                     // It answers at the known address, only not to us: "switch it on" is wrong advice.
                     Ok(_) => Err(AppError::new(ErrorCode::Busy, e.detail)),
+                    // The search can miss an answer, so ask the known address itself once more.
+                    Err(_) if bp_net::probe(printer.ip, self.ports).await.is_ok() => {
+                        Err(AppError::new(ErrorCode::Busy, e.detail))
+                    }
                     // Not found: the first error says more.
                     Err(_) => Err(e),
                 }
