@@ -3,6 +3,8 @@
 //!
 //! Each module has the same shape: pure logic that is tested everywhere, and Win32 calls behind
 //! `cfg(windows)` with a stub next to them.
+#[cfg(windows)]
+mod com;
 mod office;
 mod system;
 mod wia;
