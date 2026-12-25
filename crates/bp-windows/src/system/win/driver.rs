@@ -11,7 +11,7 @@
 //!    if double-clicked, and we wait until the driver has arrived.
 //!
 //! Which of these applies to the current DCP-1610W package has not been seen on a real PC.
-use super::super::fetch::{self, Problem};
+use super::super::fetch::{Cabinet, Problem};
 use super::super::model::{Model, CLASS_DRIVER};
 use super::super::package::{
     self, has_extension, looks_like_package, search, unpack_driver, Archive, Found, Kind, Slice, Wanted, Zip,
@@ -81,8 +81,14 @@ impl From<AppError> for NotFound {
 /// Looks in Windows, in what the user chose, in the download folder, and takes the first driver
 /// made for the model. Without one, the class driver for these machines is good enough: from this
 /// Windows if it is there (kept by an upgrade, or installed for another Brother machine), else
-/// from Microsoft (see `fetch`).
-pub async fn find(model: &Model, chosen: Option<&Path>, cancel: &CancellationToken, say: Say<'_>) -> Result<Driver, NotFound> {
+/// from Microsoft: `last_resort`, normally `fetch::cabinet`.
+pub async fn find(
+    model: &Model,
+    chosen: Option<&Path>,
+    last_resort: Option<&'static Cabinet>,
+    cancel: &CancellationToken,
+    say: Say<'_>,
+) -> Result<Driver, NotFound> {
     let mut spare = match in_windows(model).await {
         Some(driver) if !driver.is_class_driver() => return Ok(driver),
         other => other,
@@ -108,9 +114,10 @@ pub async fn find(model: &Model, chosen: Option<&Path>, cancel: &CancellationTok
         Some(driver) if !driver.is_class_driver() => return Ok(driver),
         other => spare = spare.or(other),
     }
-    match spare {
-        Some(driver) => Ok(driver),
-        None => from_microsoft(model, cancel, say).await,
+    match (spare, last_resort.filter(|_| model.has_class_driver())) {
+        (Some(driver), _) => Ok(driver),
+        (None, Some(file)) => from_microsoft(model, file, cancel, say).await,
+        (None, None) => Err(missing(model).into()),
     }
 }
 
@@ -124,11 +131,13 @@ async fn search_for(
     }
 }
 
-/// Downloads the class driver, if it is known to fit the model.
-async fn from_microsoft(model: &Model, cancel: &CancellationToken, say: Say<'_>) -> Result<Driver, NotFound> {
-    let Some(file) = fetch::cabinet(arch()).filter(|_| model.has_class_driver()) else {
-        return Err(missing(model).into());
-    };
+/// Downloads the class driver and unpacks it.
+async fn from_microsoft(
+    model: &Model,
+    file: &'static Cabinet,
+    cancel: &CancellationToken,
+    say: Say<'_>,
+) -> Result<Driver, NotFound> {
     say(&format!("正在從 Microsoft 下載驅動程式（{}）", file.size_text()));
     let failed = |problem: Problem| {
         tracing::warn!("no driver from Microsoft: {problem:?}");

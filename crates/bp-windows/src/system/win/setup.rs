@@ -1,6 +1,6 @@
 //! One-click setup and the repairs, seen from the app. Looking and deciding happens here without
 //! admin rights; one `task::Task` at most goes to the elevated copy, so Windows asks once at most.
-use super::super::fetch::Problem;
+use super::super::fetch::{self, Cabinet, Problem};
 use super::super::model::{clean_name, pick_queue, port_name, Model, Queue, RAW_PORT};
 use super::super::task::{self, Note, Report, Source, Task};
 use super::driver::NotFound;
@@ -196,6 +196,16 @@ fn found_text(driver: &driver::Driver, chosen: Option<&Path>) -> String {
 /// One-click install of the system printer and scanner. Asks for admin once at most, and not at
 /// all when everything is in place. Safe to repeat.
 pub async fn run_setup(req: &SetupRequest, out: mpsc::Sender<SetupStep>, ctx: &JobCtx) -> Result<()> {
+    set_up(req, fetch::cabinet(super::arch()), out, ctx).await
+}
+
+/// `last_resort`: the driver to download when there is none on this PC.
+pub async fn set_up(
+    req: &SetupRequest,
+    last_resort: Option<&'static Cabinet>,
+    out: mpsc::Sender<SetupStep>,
+    ctx: &JobCtx,
+) -> Result<()> {
     use CheckOutcome::{Fail, Pass, Running, Warn};
     let steps = Steps { out, ctx };
     let target = steps
@@ -211,11 +221,12 @@ pub async fn run_setup(req: &SetupRequest, out: mpsc::Sender<SetupStep>, ctx: &J
         let step = SetupStep { id: SetupStepId::FindDriver, outcome: Running, detail: Some(text.into()) };
         let _ = steps.out.try_send(step);
     };
-    let driver = match driver::find(&target.model, req.driver_path.as_deref(), &ctx.cancel, &say).await {
+    let chosen = req.driver_path.as_deref();
+    let driver = match driver::find(&target.model, chosen, last_resort, &ctx.cancel, &say).await {
         Ok(driver) => driver,
         // Not a failure: the caller sends the user to Brother's page and calls again.
         Err(NotFound { error, download }) if error.code == ErrorCode::DriverMissing => {
-            let detail = nothing_found(req.driver_path.as_deref(), download.as_ref());
+            let detail = nothing_found(chosen, download.as_ref());
             steps.send(SetupStepId::FindDriver, Warn, Some(&detail)).await;
             return Err(error);
         }
@@ -224,7 +235,7 @@ pub async fn run_setup(req: &SetupRequest, out: mpsc::Sender<SetupStep>, ctx: &J
             return Err(error);
         }
     };
-    let found = found_text(&driver, req.driver_path.as_deref());
+    let found = found_text(&driver, chosen);
     steps.send(SetupStepId::FindDriver, Pass, Some(&found)).await;
 
     let (model, ip, name) = (target.model.clone(), target.ip, driver.name.clone());

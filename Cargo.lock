@@ -381,9 +381,11 @@ dependencies = [
 name = "bp-windows"
 version = "0.1.1"
 dependencies = [
+ "bp-print",
  "bp-types",
  "jpeg-decoder",
  "jpeg-encoder",
+ "png",
  "tokio",
  "tokio-util",
  "tracing",

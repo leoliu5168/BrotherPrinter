@@ -12,6 +12,9 @@
 mod fetch;
 #[cfg(any(windows, test))]
 mod inf;
+#[cfg(test)]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod job_reader;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod model;

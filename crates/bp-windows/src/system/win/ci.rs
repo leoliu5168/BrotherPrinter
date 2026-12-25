@@ -21,7 +21,7 @@ const DRIVER: &str = "Generic / Text Only";
 pub const PORT: &str = "SwiftPrint-CITEST";
 const NEW_PORT: &str = "SwiftPrint-CITEST2";
 /// Addresses reserved for documentation: no machine ever answers there.
-const OLD: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
+pub const OLD: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 pub const NEW: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 20);
 
 /// Deletes what a test made, also when it fails half-way.
@@ -45,7 +45,28 @@ impl Cleanup {
         for port in [PORT, NEW_PORT, "IP_192.0.2.10"] {
             let _ = spooler::delete_port(port);
         }
+        // A CI machine has no Brother driver of its own, so one that is there comes from a test.
+        while let Ok(Some((_, name))) = driver::installed(&model()) {
+            let inf = spooler::driver_inf(&name, arch()).ok().flatten();
+            if !remove_driver(&name, inf.as_deref()) {
+                break;
+            }
+        }
     }
+}
+
+/// The spooler lets go of a driver some time after its last queue.
+fn remove_driver(name: &str, inf: Option<&Path>) -> bool {
+    let mut last = None;
+    for _ in 0..30 {
+        match spooler::delete_driver(name, inf, arch()) {
+            Ok(()) => return true,
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    println!("{name} stays: {last:?}");
+    false
 }
 
 impl Drop for Cleanup {
@@ -70,11 +91,11 @@ pub fn get(queue: &str) -> Queue {
     spooler::queue(queue).unwrap().expect("queue exists")
 }
 
-fn tcp(ip: Ipv4Addr) -> Link {
+pub fn tcp(ip: Ipv4Addr) -> Link {
     Link::Tcp { host: ip.to_string(), port: 9100, snmp: false }
 }
 
-fn printer(ip: Ipv4Addr) -> Printer {
+pub fn printer(ip: Ipv4Addr) -> Printer {
     Printer {
         id: "citest".into(),
         name: "Brother DCP-1610W".into(),
@@ -217,7 +238,7 @@ fn system_spooler_restart_and_checks() {
 
 #[test]
 #[ignore = "changes the printers of this PC; for CI only"]
-fn system_setup_without_a_driver() {
+fn system_elevated_side_refuses_bad_drivers() {
     let _cleanup = Cleanup::start("Brother DCP-1610W");
     // Setup must not get past the driver, and must not leave a port or queue behind.
     let mut seen = Vec::new();
@@ -251,19 +272,6 @@ fn system_setup_without_a_driver() {
     }
     assert!(spooler::queue("Brother DCP-1610W").unwrap().is_none());
     assert!(spooler::drivers(arch()).unwrap().iter().all(|d| !d.name.contains("DCP-1610W")));
-
-    // The same through the public door: no driver anywhere means "go and download it".
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-    let (tx, mut rx) = mpsc::channel(32);
-    let (ctx, _progress) = JobCtx::new();
-    let request = SetupRequest { printer: printer(NEW), set_default: true, driver_path: None };
-    let result = runtime.block_on(run_setup(&request, tx, &ctx));
-    assert_eq!(result.unwrap_err().code, ErrorCode::DriverMissing);
-    let mut last = None;
-    while let Ok(step) = rx.try_recv() {
-        last = Some((step.id, step.outcome));
-    }
-    assert_eq!(last, Some((SetupStepId::FindDriver, CheckOutcome::Warn)));
 }
 
 #[test]

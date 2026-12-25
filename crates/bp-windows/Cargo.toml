@@ -12,6 +12,8 @@ tracing.workspace = true
 jpeg-encoder = "0.6"
 
 [dev-dependencies]
+bp-print.workspace = true
+png = "0.18"
 jpeg-decoder = { version = "0.3", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 

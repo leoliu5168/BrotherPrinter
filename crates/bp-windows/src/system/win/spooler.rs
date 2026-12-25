@@ -447,10 +447,13 @@ pub fn delete_port(name: &str) -> Result<()> {
 /// Removes the driver and, if it was added by a package, the package from the driver store.
 #[cfg(test)]
 pub fn delete_driver(name: &str, package: Option<&std::path::Path>, arch: Arch) -> Result<()> {
+    use windows::Win32::Foundation::ERROR_UNKNOWN_PRINTER_DRIVER;
     let (name, env) = (Wide::new(name), Wide::new(environment(arch)));
-    unsafe { DeletePrinterDriverExW(PCWSTR::null(), env.ptr(), name.ptr(), DPD_DELETE_UNUSED_FILES, 0) }
-        .ok()
-        .map_err(|e| error("DeletePrinterDriver", &e))?;
+    match unsafe { DeletePrinterDriverExW(PCWSTR::null(), env.ptr(), name.ptr(), DPD_DELETE_UNUSED_FILES, 0) }.ok() {
+        // From an earlier try that got only half-way.
+        Err(e) if is(&e, ERROR_UNKNOWN_PRINTER_DRIVER) => {}
+        result => result.map_err(|e| error("DeletePrinterDriver", &e))?,
+    }
     if let Some(inf) = package.map(Wide::path) {
         unsafe { DeletePrinterDriverPackageW(PCWSTR::null(), inf.ptr(), env.ptr()) }
             .map_err(|e| error("DeletePrinterDriverPackage", &e))?;
