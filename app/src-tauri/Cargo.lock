@@ -5937,10 +5937,13 @@ name = "tauri-plugin-bp-device"
 version = "0.1.0"
 dependencies = [
  "bp-types",
+ "jni",
+ "ndk-context",
  "serde",
  "serde_json",
  "tauri",
  "tauri-plugin",
+ "tracing",
 ]
 
 [[package]]

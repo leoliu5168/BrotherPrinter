@@ -70,9 +70,7 @@ class DevicePlugin(activity: Activity) : Plugin(activity) {
         if (MainScreen.visible) wifi.watch()
     }
 
-    override fun load(webView: WebView) {
-        MainScreen.activity?.let { webView.setBackgroundColor(SystemBars.background(it)) }
-    }
+    override fun onWebViewHistoryChanged(webView: WebView) = MainScreen.pageMoved(webView)
 
     @Command
     fun watch(invoke: Invoke) {
@@ -139,12 +137,6 @@ class DevicePlugin(activity: Activity) : Plugin(activity) {
         } catch (e: ActivityNotFoundException) {
             invoke.reject("no Wi-Fi settings", NOT_SUPPORTED)
         }
-    }
-
-    @Command
-    fun setMulticast(invoke: Invoke) {
-        wifi.multicast(invoke.getArgs().getBoolean("on"))
-        invoke.resolve()
     }
 
     // --- files ---
@@ -226,20 +218,6 @@ class DevicePlugin(activity: Activity) : Plugin(activity) {
         // We take these types ourselves, but not from ourselves.
         sheet.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf<ComponentName>(activity.componentName))
         activity.startActivity(sheet)
-        invoke.resolve()
-    }
-
-    // --- screen ---
-
-    @Command
-    fun keepScreenOn(invoke: Invoke) {
-        MainScreen.keepAwake(invoke.getArgs().getBoolean("on"))
-        invoke.resolve()
-    }
-
-    @Command
-    fun setDark(invoke: Invoke) {
-        SystemBars.setDark(invoke.getArgs().getBoolean("dark"))
         invoke.resolve()
     }
 

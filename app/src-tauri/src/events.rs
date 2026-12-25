@@ -1,10 +1,10 @@
 //! From the engine to the page.
 use crate::throttle::Throttle;
-use crate::ShellExt;
+use crate::{lock, ShellExt};
 use bp_engine::Event;
 use bp_types::*;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter};
@@ -26,10 +26,18 @@ pub fn drag_hover(app: &AppHandle, over: bool) {
     emit(app, "drag-hover", over);
 }
 
+/// Tells a new page about the jobs it has not seen.
+pub fn catch_up(app: &AppHandle, jobs: &mut BTreeMap<String, JobUpdate>) {
+    for job in jobs.values() {
+        emit(app, "job", job.clone());
+    }
+    jobs.retain(|_, job| !job.phase.is_final());
+}
+
 pub async fn forward(app: AppHandle, mut events: mpsc::UnboundedReceiver<Event>) {
     let mut throttle = Throttle::default();
-    // Jobs that need the machine, and with it the screen and the radio.
-    let mut running = HashSet::new();
+    #[cfg(mobile)]
+    let mut notices = crate::notice::Notices::default();
     loop {
         let due = throttle.next_due();
         let event = tokio::select! {
@@ -51,15 +59,20 @@ pub async fn forward(app: AppHandle, mut events: mpsc::UnboundedReceiver<Event>)
             Event::Status(status) => emit(&app, "status", status),
             Event::Network(info) => emit(&app, "network", info),
             Event::Job(job) => {
+                // Jobs that need the machine, and with it the screen and the radio.
                 if job.kind != JobKind::Setup {
-                    let was = !running.is_empty();
-                    if job.phase.is_final() {
-                        running.remove(&job.id);
+                    let shell = app.shell();
+                    let mut jobs = lock(&shell.jobs);
+                    if job.phase.is_final() && shell.page_ready() {
+                        jobs.remove(&job.id);
                     } else {
-                        running.insert(job.id.clone());
+                        jobs.insert(job.id.clone(), job.clone());
                     }
-                    let is = !running.is_empty();
-                    if was != is {
+                    let is = jobs.values().any(|j| !j.phase.is_final());
+                    #[cfg(mobile)]
+                    notices.update(app.device(), &jobs, &job);
+                    drop(jobs);
+                    if shell.working.load(Ordering::Relaxed) != is {
                         app.shell().working.store(is, Ordering::Relaxed);
                         app.shell().listen(&app);
                         app.device().keep_screen_on(is);

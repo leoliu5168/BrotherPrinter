@@ -35,6 +35,19 @@ pub enum DeviceEvent {
     Incoming(Vec<PathBuf>),
     /// The app came to the front or left it.
     Visible(bool),
+    /// "Cancel" was pressed in the notification of this job.
+    CancelJob(String),
+}
+
+/// A job as the phone's notification shows it, in the user's words.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(target_os = "android", derive(serde::Serialize))]
+pub struct JobNotice {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    /// 0..=100, None while it is unknown.
+    pub progress: Option<u8>,
 }
 
 pub trait DeviceExt<R: Runtime> {

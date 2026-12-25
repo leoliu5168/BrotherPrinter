@@ -4,4 +4,7 @@
   @app.tauri.annotation.* <methods>;
 }
 -keep public class tw.swiftprint.device.WatchArgs { *; }
+-keep class tw.swiftprint.device.Bridge {
+  public static void tell(java.lang.String, java.lang.String);
+}
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault

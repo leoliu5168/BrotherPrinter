@@ -1,12 +1,54 @@
-//! The phone's own file chooser, Downloads folder and share sheet.
-use crate::{commands, files, ShellExt};
+//! The phone's own file chooser, Downloads folder and share sheet, and a program that can outlive
+//! its window.
+use crate::{commands, files, lock, page_gone, window, ShellExt};
 use bp_types::*;
 use std::path::PathBuf;
-use tauri::{AppHandle, Builder, Wry};
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+use tauri::{AppHandle, Builder, Manager, RunEvent, WindowEvent, Wry};
 use tauri_plugin_bp_device::DeviceExt;
 
 pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
     builder
+}
+
+/// A screen that was opened while the one before it was still closing.
+static NEXT_ACTIVITY: Mutex<Option<i32>> = Mutex::new(None);
+
+/// The user can leave the app for good while a job runs. The program then goes on without a
+/// window, and gets a new one when the app is opened again.
+pub fn on_run_event(app: &AppHandle, event: RunEvent) {
+    match event {
+        RunEvent::WindowEvent { event: WindowEvent::Destroyed, .. } => page_gone(app),
+        // The last window is gone.
+        RunEvent::ExitRequested { code: None, api, .. } => {
+            let next = lock(&NEXT_ACTIVITY).take();
+            if next.is_some() || app.shell().working.load(Ordering::Relaxed) {
+                api.prevent_exit();
+            }
+            if let Some(activity) = next {
+                open_window(app, activity);
+            }
+        }
+        RunEvent::ActivityRequested { activity_id, .. } => {
+            if app.get_webview_window(window::LABEL).is_some() {
+                *lock(&NEXT_ACTIVITY) = Some(activity_id);
+            } else {
+                open_window(app, activity_id);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Not from within the event loop, which has to do the work.
+fn open_window(app: &AppHandle, activity: i32) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = window::create(&app, Some(activity)) {
+            tracing::error!("no window for activity {activity}: {e}");
+        }
+    });
 }
 
 pub fn command_line_files() -> Vec<PathBuf> {

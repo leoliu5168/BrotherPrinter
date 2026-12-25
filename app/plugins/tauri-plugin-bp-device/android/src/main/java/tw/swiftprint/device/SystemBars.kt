@@ -10,6 +10,8 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -30,12 +32,9 @@ internal object SystemBars {
         MainScreen.activity?.let(::paint)
     }
 
-    /** Behind the page, until it is there. */
-    fun background(activity: Activity) = if (isDark(activity)) BODY_DARK else BODY_LIGHT
-
     /** The page's parent exists before the page does, and keeps this when the page is replaced. */
     fun attach(activity: Activity) {
-        val parent = activity.findViewById<View>(android.R.id.content)
+        val parent = activity.findViewById<ViewGroup>(android.R.id.content)
         if (parent.background is Backdrop) return
         parent.background = Backdrop()
         ViewCompat.setOnApplyWindowInsetsListener(parent) { view, insets ->
@@ -50,6 +49,14 @@ internal object SystemBars {
         parent.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (right - left != oldRight - oldLeft) paint(activity)
         }
+        parent.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+            /** A page is white until it has loaded. */
+            override fun onChildViewAdded(parent: View, child: View) {
+                if (child is WebView) child.setBackgroundColor(if (isDark(activity)) BODY_DARK else BODY_LIGHT)
+            }
+
+            override fun onChildViewRemoved(parent: View, child: View) {}
+        })
         ViewCompat.requestApplyInsets(parent)
         paint(activity)
     }

@@ -75,10 +75,6 @@ internal class Wifi(private val context: Context, private val changed: (WifiFact
     private var last: WifiFacts? = null
     private var attempts = 0
 
-    private val multicast by lazy { manager.createMulticastLock("swiftprint").apply { setReferenceCounted(false) } }
-
-    fun multicast(on: Boolean) = if (on) multicast.acquire() else multicast.release()
-
     fun mayKnowName() =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 

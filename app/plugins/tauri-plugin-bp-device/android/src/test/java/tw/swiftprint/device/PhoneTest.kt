@@ -3,6 +3,8 @@ package tw.swiftprint.device
 import android.Manifest
 import android.app.Activity
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.*
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -42,10 +44,12 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
+import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowPowerManager
 import tw.swiftprint.app.MainActivity
 
 /** Another app with documents. The name and type it reports are in the address. */
@@ -107,6 +111,11 @@ class PhoneTest {
         reset(Incoming, "started", false)
         reset(SystemBars, "chosen", null)
         reset(MainScreen, "visible", false)
+        reset(Jobs, "current", null)
+        reset(Phone, "multicast", null)
+        reset(Phone, "radio", null)
+        reset(Phone, "processor", null)
+        JobService::class.java.getDeclaredField("running").apply { isAccessible = true }.set(null, null)
         MainScreen.onVisible = null
         MainScreen.keepAwake(false)
         Media.rows.clear(); Media.log.clear()
@@ -139,6 +148,12 @@ class PhoneTest {
         return answer() ?: throw AssertionError("no answer")
     }
     private fun call(command: String, args: String = "null") = wait(start(command, args))
+
+    /** As Rust does it, without an activity. */
+    private fun tell(command: String, args: String) {
+        Bridge.tell(command, args)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
 
     /** What the start of the app brought in. */
     private var first: List<String>? = null
@@ -296,7 +311,7 @@ class PhoneTest {
         val activity = controller.get()
         val page = View(activity)
         activity.setContentView(page)
-        call("setDark", """{"dark":false}""")
+        tell("setDark", """{"dark":false}""")
         shadowOf(Looper.getMainLooper()).idle()
         val parent = page.parent as View
         assertEquals(android.R.id.content, parent.id)
@@ -319,7 +334,8 @@ class PhoneTest {
         assertEquals(30 to 800 - 48, page.top to page.bottom)
         // wide: a rail at the left instead of tabs at the bottom
         assertEquals(listOf("F6F7F6", "1E2223", "1E2223", "F6F7F6"), colours(900, 400, 40 to 10, 40 to 200, 80 to 390, 500 to 390))
-        call("setDark", """{"dark":true}""")
+        tell("setDark", """{"dark":true}""")
+        ViewCompat.dispatchApplyWindowInsets(parent, insets(0))
         assertEquals(listOf("1D2223", "0F1213"), colours(400, 800, 200 to 10, 200 to 790))
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             ViewCompat.dispatchApplyWindowInsets(parent, insets(300))
@@ -331,7 +347,7 @@ class PhoneTest {
     @Test @Config(sdk = [36])
     fun screenAndVisibility() {
         open(); listen()
-        call("keepScreenOn", """{"on":true}""")
+        tell("keepScreenOn", """{"on":true}""")
         fun awake() = controller.get().window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
         assertTrue(awake())
         controller.pause()
@@ -342,11 +358,130 @@ class PhoneTest {
         controller.recreate()
         assertTrue(awake())
         assertEquals(2, events.size)
-        call("keepScreenOn", """{"on":false}""")
+        tell("keepScreenOn", """{"on":false}""")
         assertFalse(awake())
-        for (on in listOf(true, true, false, false)) assertEquals(true to "null", call("setMulticast", """{"on":$on}"""))
+        for (on in listOf(true, true, false, false)) tell("setMulticast", """{"on":$on}""")
         call("openWifiSettings")
         assertEquals(Settings.ACTION_WIFI_SETTINGS, shadowOf(controller.get()).nextStartedActivity.action)
+    }
+
+    private val notifications get() = shadowOf(app.getSystemService(NotificationManager::class.java))
+    private fun job(title: String, progress: Int?) = """{"job":{"id":"job-3","title":"$title","text":"正在傳送","progress":$progress}}"""
+    private fun shown(n: Notification) = listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT).map { n.extras.getCharSequence(it).toString() }
+
+    /** What Android does when a service is started. */
+    private fun runService(): ServiceController<JobService> {
+        val intent = shadowOf(app).nextStartedService
+        assertEquals(JobService::class.java.name, intent.component!!.className)
+        return Robolectric.buildService(JobService::class.java, intent).create().startCommand(0, 1)
+    }
+
+    @Test @Config(sdk = [26, 29, 36])
+    fun jobsGoOnWithoutTheApp() {
+        open(); listen()
+        tell("job", job("正在列印 報告.docx", null))
+        val service = runService()
+        val shadow = shadowOf(service.get())
+        val first = shadow.lastForegroundNotification
+        assertEquals(listOf("正在列印 報告.docx", "正在傳送"), shown(first))
+        assertTrue(first.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+        assertEquals("取消", first.actions.single().title)
+        if (android.os.Build.VERSION.SDK_INT >= 29) assertEquals(16, service.get().foregroundServiceType)
+        assertTrue(ShadowPowerManager.getLatestWakeLock().isHeld)
+        assertEquals(1, shadowOf(app.getSystemService(WifiManager::class.java)).activeLockCount)
+
+        tell("job", job("正在列印 報告.docx", 40))
+        assertEquals(40, notifications.getNotification(Jobs.RUNNING_ID).extras.getInt(Notification.EXTRA_PROGRESS))
+        assertNull(shadowOf(app).nextStartedService)
+
+        // the button
+        service.get().onStartCommand(shadowOf(first.actions.single().actionIntent).savedIntent, 0, 2)
+        assertEquals("""{"event":"cancelJob","id":"job-3"}""", event(0).toString())
+        assertFalse(shadow.isStoppedBySelf)
+
+        // the user leaves for good; everything still arrives
+        controller.pause().stop().destroy()
+        assertNull(MainScreen.activity)
+        tell("keepScreenOn", """{"on":false}""")
+        tell("setMulticast", """{"on":false}""")
+        tell("job", """{"job":null}""")
+        assertTrue(shadow.isStoppedBySelf)
+        assertTrue(shadow.isForegroundStopped)
+        assertFalse(ShadowPowerManager.getLatestWakeLock().isHeld)
+        assertEquals(0, shadowOf(app.getSystemService(WifiManager::class.java)).activeLockCount)
+        tell("jobEnded", """{"id":"job-3","title":"列印完成","text":"報告.docx"}""")
+        assertEquals(listOf("列印完成", "報告.docx"), shown(notifications.allNotifications.single { it.channelId == "ended" }))
+
+        // the app is opened again: a new activity in the same process
+        open()
+        assertTrue(notifications.allNotifications.none { it.channelId == "ended" })
+        tell("jobEnded", """{"id":"job-4","title":"掃描完成","text":""}""")
+        assertTrue(notifications.allNotifications.none { it.channelId == "ended" })
+    }
+
+    @Test @Config(sdk = [36])
+    fun aJobThatIsOverAtOnce() {
+        open()
+        tell("job", job("正在影印", null))
+        tell("job", """{"job":null}""")
+        // Android starts the service only now, and insists that it comes forward
+        val service = runService()
+        assertEquals(Jobs.RUNNING_ID, shadowOf(service.get()).lastForegroundNotificationId)
+        assertTrue(shadowOf(service.get()).isStoppedBySelf)
+        assertNull(JobService.running)
+        // the next job gets a service again
+        tell("job", job("正在影印", null))
+        assertFalse(shadowOf(runService().get()).isStoppedBySelf)
+    }
+
+    @Test @Config(sdk = [31, 36])
+    fun aJobThatStartsInTheBackground() {
+        open()
+        controller.pause().stop()
+        Phone.start(object : ContextWrapper(app) {
+            override fun startForegroundService(service: Intent) = throw IllegalStateException("app is in background")
+        })
+        tell("job", job("正在列印 a.pdf", null))
+        assertNull(JobService.running)
+        Phone.start(app)
+        controller.restart().start().resume()
+        runService()
+        assertNotNull(JobService.running)
+    }
+
+    @Test @Config(sdk = [28, 36])
+    fun notificationsAreAskedForOnce() {
+        open()
+        tell("job", job("正在影印", null))
+        val asked = shadowOf(controller.get()).lastRequestedPermission
+        if (android.os.Build.VERSION.SDK_INT < 33) return assertNull(asked)
+        assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), asked.requestedPermissions.toList())
+        controller.get().onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(-1))
+        tell("job", """{"job":null}""")
+        controller.recreate()
+        tell("job", job("正在影印", null))
+        assertNull(shadowOf(controller.get()).lastRequestedPermission)
+    }
+
+    @Test @Config(sdk = [28, 36])
+    fun backGoesBackInThePageOfAnyActivity() {
+        for (round in 1..2) {
+            open()
+            var steps = 1
+            val page = object : android.webkit.WebView(controller.get()) {
+                override fun canGoBack() = steps > 0
+                override fun goBack() { steps--; plugin.onWebViewHistoryChanged(this) }
+            }
+            controller.get().setContentView(page)
+            assertNotEquals(0, shadowOf(page).backgroundColor)
+            plugin.onWebViewHistoryChanged(page)
+            controller.get().onBackPressedDispatcher.onBackPressed()
+            assertEquals(0, steps)
+            assertFalse(controller.get().isFinishing)
+            controller.get().onBackPressedDispatcher.onBackPressed()
+            assertTrue(controller.get().isFinishing)
+            controller.pause().stop().destroy()
+        }
     }
 
     @Test @Config(sdk = [31, 36])

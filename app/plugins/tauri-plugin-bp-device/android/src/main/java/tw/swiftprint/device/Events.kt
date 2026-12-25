@@ -24,6 +24,8 @@ internal object Events {
 
     fun incoming(paths: List<String>) = send("incoming") { put("paths", JSONArray(paths)) }
 
+    fun cancelJob(id: String) = send("cancelJob") { put("id", id) }
+
     private fun send(name: String, fill: JSObject.() -> Unit) {
         val channel = channel ?: return
         val event = JSObject()

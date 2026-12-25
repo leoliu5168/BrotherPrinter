@@ -1,13 +1,19 @@
 //! The phone. The work is done in Kotlin, in `android/`; this passes the questions on.
+//!
+//! What needs an answer goes through Tauri to `DevicePlugin`, and only arrives while there is an
+//! activity. The rest goes to `Bridge` directly, for jobs go on when the activity has ended.
 use crate::wire::{error_code, Event, Paths, Place, Wifi};
-use crate::{DeviceEvent, WifiInfo};
+use crate::{DeviceEvent, JobNotice, WifiInfo};
 use bp_types::{AppError, ErrorCode, Result};
+use jni::objects::{GlobalRef, JClass, JObject};
+use jni::JavaVM;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::pin;
+use std::sync::OnceLock;
 use std::task::{Context, Waker};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::plugin::mobile::PluginInvokeError;
@@ -17,7 +23,55 @@ use tauri::{AppHandle, Runtime};
 pub struct Device<R: Runtime>(PluginHandle<R>);
 
 pub(crate) fn create<R: Runtime>(_app: &AppHandle<R>, api: PluginApi<R, ()>) -> std::result::Result<Device<R>, Box<dyn std::error::Error>> {
-    Ok(Device(api.register_android_plugin("tw.swiftprint.device", "DevicePlugin")?))
+    let device = Device(api.register_android_plugin("tw.swiftprint.device", "DevicePlugin")?);
+    // Without it there are no notifications and no dark bars, but everything else works.
+    match Bridge::find() {
+        Ok(bridge) => drop(BRIDGE.set(bridge)),
+        Err(e) => tracing::error!("no way to talk to Kotlin: {e}"),
+    }
+    Ok(device)
+}
+
+static BRIDGE: OnceLock<Bridge> = OnceLock::new();
+
+/// Kotlin's `Bridge.tell`.
+struct Bridge {
+    vm: JavaVM,
+    class: GlobalRef,
+}
+
+impl Bridge {
+    fn find() -> jni::errors::Result<Self> {
+        let context = ndk_context::android_context();
+        // SAFETY: tao has set both when the first activity was created, before any plugin; the
+        // context is a global reference to the application, which is never released.
+        let (vm, app) = unsafe { (JavaVM::from_raw(context.vm().cast())?, JObject::from_raw(context.context().cast())) };
+        let class = {
+            let mut env = vm.attach_current_thread_as_daemon()?;
+            env.with_local_frame(8, |env| {
+                // By itself a thread that did not come from Java only finds Android's own classes.
+                let loader = env.call_method(&app, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+                let name = env.new_string("tw.swiftprint.device.Bridge")?;
+                let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&name).into()])?.l()?;
+                env.new_global_ref(class)
+            })
+            // A Java exception that is left pending ends the app at the next call.
+            .inspect_err(|_| drop(env.exception_clear()))?
+        };
+        Ok(Self { vm, class })
+    }
+
+    fn tell(&self, command: &str, args: &Value) -> jni::errors::Result<()> {
+        let mut env = self.vm.attach_current_thread_as_daemon()?;
+        // A thread of ours never returns to Java, so nobody else would free the two strings.
+        env.with_local_frame(4, |env| {
+            let command = env.new_string(command)?;
+            let args = env.new_string(args.to_string())?;
+            let class: &JClass = self.class.as_obj().into();
+            env.call_static_method(class, "tell", "(Ljava/lang/String;Ljava/lang/String;)V", &[(&command).into(), (&args).into()])?;
+            Ok(())
+        })
+    }
 }
 
 fn error(e: PluginInvokeError) -> AppError {
@@ -32,10 +86,10 @@ impl<R: Runtime> Device<R> {
         self.0.run_mobile_plugin_async(command, args).await.map_err(error)
     }
 
-    /// For what has no answer worth waiting for. The first poll hands the command over, so that
-    /// commands arrive in the order they were given; a spawned task could be overtaken.
-    fn tell(&self, command: &str, args: impl Serialize) {
-        let _ = pin!(self.0.run_mobile_plugin_async::<()>(command, args)).poll(&mut Context::from_waker(Waker::noop()));
+    fn tell(&self, command: &str, args: Value) {
+        if let Err(e) = BRIDGE.get().map_or(Ok(()), |b| b.tell(command, &args)) {
+            tracing::error!("{command}: {e}");
+        }
     }
 
     pub async fn wifi(&self) -> Result<WifiInfo> {
@@ -78,6 +132,14 @@ impl<R: Runtime> Device<R> {
     pub fn set_dark(&self, dark: bool) {
         self.tell("setDark", json!({ "dark": dark }));
     }
+    /// While there is a job to show, the app keeps running when the user leaves it. None ends that.
+    pub fn show_job(&self, job: Option<&JobNotice>) {
+        self.tell("job", json!({ "job": job }));
+    }
+    /// How a job ended, for a user who is not looking at the app; otherwise nothing happens.
+    pub fn job_ended(&self, id: &str, title: &str, text: &str) {
+        self.tell("jobEnded", json!({ "id": id, "title": title, "text": text }));
+    }
     /// One handler; a second one replaces the first. Called one event at a time, on a thread that
     /// does nothing else.
     pub fn on_event(&self, handler: impl Fn(DeviceEvent) + Send + Sync + 'static) {
@@ -85,6 +147,9 @@ impl<R: Runtime> Device<R> {
             handler(body.deserialize::<Event>()?.into());
             Ok(())
         });
-        self.tell("watch", json!({ "channel": channel }));
+        // The first poll hands the command over, so it is there before any command that follows;
+        // a spawned task could be overtaken. There is no answer worth waiting for.
+        let watch = pin!(self.0.run_mobile_plugin_async::<()>("watch", json!({ "channel": channel })));
+        let _ = watch.poll(&mut Context::from_waker(Waker::noop()));
     }
 }

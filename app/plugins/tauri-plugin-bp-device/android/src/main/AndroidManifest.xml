@@ -20,6 +20,13 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- A job goes on when the user leaves the app; see JobService. A "connected device" service
+         needs one of several permissions, of which CHANGE_WIFI_MULTICAST_STATE above is one. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
@@ -70,6 +77,11 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name="tw.swiftprint.device.JobService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- Not androidx's FileProvider itself: Tauri's template already declares that one. -->
         <provider

@@ -34,6 +34,7 @@ pub enum Event {
     WifiChanged { wifi: Wifi },
     Incoming(Paths<Vec<PathBuf>>),
     Visible { visible: bool },
+    CancelJob { id: String },
 }
 
 impl From<Event> for DeviceEvent {
@@ -42,6 +43,7 @@ impl From<Event> for DeviceEvent {
             Event::WifiChanged { wifi } => Self::WifiChanged(wifi.into()),
             Event::Incoming(p) => Self::Incoming(p.paths),
             Event::Visible { visible } => Self::Visible(visible),
+            Event::CancelJob { id } => Self::CancelJob(id),
         }
     }
 }
@@ -73,6 +75,7 @@ mod tests {
 
         assert!(matches!(event(r#"{"event":"incoming","paths":["/a/b.pdf"]}"#), DeviceEvent::Incoming(p) if p == [PathBuf::from("/a/b.pdf")]));
         assert!(matches!(event(r#"{"event":"visible","visible":false}"#), DeviceEvent::Visible(false)));
+        assert!(matches!(event(r#"{"event":"cancelJob","id":"job-1"}"#), DeviceEvent::CancelJob(id) if id == "job-1"));
     }
 
     #[test]

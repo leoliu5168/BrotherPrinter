@@ -5,9 +5,14 @@ import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 
-/** Follows the app's one activity. Everything here runs on the UI thread. */
+/**
+ * Follows the app's one activity. The process can outlive it (a job was running) and get another
+ * one later. Everything here runs on the UI thread.
+ */
 internal object MainScreen : Application.ActivityLifecycleCallbacks {
     /** Null after the activity is gone. */
     var activity: ComponentActivity? = null
@@ -23,6 +28,14 @@ internal object MainScreen : Application.ActivityLifecycleCallbacks {
     var onVisible: ((Boolean) -> Unit)? = null
 
     private var awake = false
+    private var page: WebView? = null
+    private var back: OnBackPressedCallback? = null
+
+    /** Tauri goes back in the page's history by itself, but only in the first activity of a process. */
+    fun pageMoved(page: WebView) {
+        this.page = page
+        back?.isEnabled = page.canGoBack()
+    }
 
     fun keepAwake(on: Boolean) {
         awake = on
@@ -42,6 +55,12 @@ internal object MainScreen : Application.ActivityLifecycleCallbacks {
         if (activity !is ComponentActivity) return
         this.activity = activity
         applyAwake()
+        page = null
+        back = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                page?.goBack()
+            }
+        }.also { activity.onBackPressedDispatcher.addCallback(activity, it) }
         Incoming.start(activity)
         activity.addOnNewIntentListener { Incoming.receive(activity, it) }
         // An activity that is recreated gets its first intent once more, and so does one that is
@@ -55,6 +74,7 @@ internal object MainScreen : Application.ActivityLifecycleCallbacks {
         SystemBars.attach(activity)
         if (!visible) {
             visible = true
+            Jobs.appeared()
             onVisible?.invoke(true)
         }
     }
@@ -68,7 +88,10 @@ internal object MainScreen : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityDestroyed(activity: Activity) {
-        if (activity === this.activity) this.activity = null
+        if (activity !== this.activity) return
+        this.activity = null
+        page = null
+        back = null
     }
 
     override fun onActivityResumed(activity: Activity) {}

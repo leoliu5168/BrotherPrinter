@@ -11,7 +11,9 @@ import androidx.core.content.FileProvider
  */
 class SharedFiles : FileProvider() {
     override fun onCreate(): Boolean {
-        (context?.applicationContext as? Application)?.registerActivityLifecycleCallbacks(MainScreen)
+        val app = context?.applicationContext as Application
+        Phone.start(app)
+        app.registerActivityLifecycleCallbacks(MainScreen)
         return super.onCreate()
     }
 

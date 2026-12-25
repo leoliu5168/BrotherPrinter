@@ -1,5 +1,5 @@
 //! No phone here.
-use crate::{DeviceEvent, WifiInfo};
+use crate::{DeviceEvent, JobNotice, WifiInfo};
 use bp_types::{AppError, ErrorCode, Result};
 use std::marker::PhantomData;
 use std::path::PathBuf;
@@ -47,5 +47,9 @@ impl<R: Runtime> Device<R> {
     pub fn keep_screen_on(&self, _on: bool) {}
     /// Colour of the icons in the system bars, and of the area behind them.
     pub fn set_dark(&self, _dark: bool) {}
+    /// While there is a job to show, the app keeps running when the user leaves it. None ends that.
+    pub fn show_job(&self, _job: Option<&JobNotice>) {}
+    /// How a job ended, for a user who is not looking at the app; otherwise nothing happens.
+    pub fn job_ended(&self, _id: &str, _title: &str, _text: &str) {}
     pub fn on_event(&self, _handler: impl Fn(DeviceEvent) + Send + Sync + 'static) {}
 }

@@ -3,6 +3,8 @@
 mod commands;
 mod events;
 mod files;
+#[cfg(any(mobile, test))]
+mod notice;
 mod throttle;
 mod window;
 
@@ -16,7 +18,9 @@ mod system;
 
 use bp_engine::{Engine, EngineConfig};
 use bp_net::Ports;
+use bp_types::JobUpdate;
 use files::Allowed;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -30,6 +34,8 @@ pub(crate) struct Shell {
     pub cache: PathBuf,
     /// Files that arrived before the page could take them. None once it can.
     waiting: Mutex<Option<Vec<PathBuf>>>,
+    /// The jobs that run, and those that ended while there was no page to see it. By id.
+    pub jobs: Mutex<BTreeMap<String, JobUpdate>>,
     pub discovering: AtomicBool,
     pub working: AtomicBool,
     /// The window was closed while something was still printing: end when that is done.
@@ -82,9 +88,18 @@ pub(crate) async fn open_files(app: &AppHandle, paths: Vec<PathBuf>) {
 
 /// The page listens now: hand over what came in before.
 pub(crate) fn page_ready(app: &AppHandle) {
-    if let Some(paths) = lock(&app.shell().waiting).take().filter(|p| !p.is_empty()) {
+    let shell = app.shell();
+    let paths = lock(&shell.waiting).take();
+    events::catch_up(app, &mut lock(&shell.jobs));
+    if let Some(paths) = paths.filter(|p| !p.is_empty()) {
         events::open_files(app, &paths);
     }
+}
+
+/// The window is gone, but the program goes on. The next window has a new page.
+#[cfg(mobile)]
+pub(crate) fn page_gone(app: &AppHandle) {
+    lock(&app.shell().waiting).get_or_insert_default();
 }
 
 pub(crate) fn wifi_known(app: &AppHandle, wifi: WifiInfo) {
@@ -110,6 +125,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         allowed: Allowed::new(&cache),
         cache,
         waiting: Mutex::new(Some(Vec::new())),
+        jobs: Mutex::default(),
         discovering: AtomicBool::new(false),
         working: AtomicBool::new(false),
         leaving: AtomicBool::new(false),
@@ -127,7 +143,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         paths.extend(system::command_line_files());
         open_files(&handle, paths).await;
     });
-    window::create(app)?;
+    window::create(app, None)?;
     Ok(())
 }
 
@@ -147,6 +163,7 @@ fn device_event(app: &AppHandle, event: DeviceEvent) {
             tauri::async_runtime::spawn(async move { open_files(&app, paths).await });
         }
         DeviceEvent::Visible(visible) => window::visible(app, visible),
+        DeviceEvent::CancelJob(id) => app.shell().engine.cancel_job(&id),
     }
 }
 
@@ -165,8 +182,12 @@ pub fn run() {
         .invoke_handler(commands::all())
         .on_window_event(window::on_event)
         .setup(|app| start(app.handle()))
-        .run(tauri::generate_context!())
-        .expect("the window could not be opened");
+        .build(tauri::generate_context!())
+        .expect("the window could not be opened")
+        .run(|_app, _event| {
+            #[cfg(mobile)]
+            system::on_run_event(_app, _event);
+        });
 }
 
 /// `SWIFTPRINT_LOG=debug`. Never holds document contents or passwords; see docs/ARCHITECTURE.md.

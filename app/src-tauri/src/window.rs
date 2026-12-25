@@ -24,7 +24,8 @@ const ANYWAY: Duration = Duration::from_millis(1500);
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,\
 SpareRendererForSitePerProcess,BackForwardCache,Translate,MediaRouter,OptimizationHints";
 
-pub fn create(app: &AppHandle) -> tauri::Result<()> {
+/// `activity`: on Android, the screen that the system has opened for a program already running.
+pub fn create(app: &AppHandle, activity: Option<i32>) -> tauri::Result<()> {
     let config = &app.config().app.windows[0];
     let builder = WebviewWindowBuilder::from_config(app, config)?.on_navigation(is_our_page);
     let builder = builder.on_page_load(|window, load| {
@@ -34,6 +35,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     });
     #[cfg(windows)]
     let builder = builder.additional_browser_args(BROWSER_ARGS);
+    #[cfg(target_os = "android")]
+    let builder = match activity {
+        Some(id) => builder.activity_id(id),
+        None => builder,
+    };
+    #[cfg(not(target_os = "android"))]
+    let _ = activity;
     #[cfg(desktop)]
     let builder = builder.theme(forced(app.shell().engine.settings().theme));
     builder.build()?;
