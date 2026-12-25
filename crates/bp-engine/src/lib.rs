@@ -12,8 +12,10 @@ use documents::Documents;
 use jobs::Jobs;
 use pages::Pages;
 use settings::SettingsStore;
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
@@ -65,6 +67,12 @@ pub(crate) struct Inner {
     status: Mutex<Option<PrinterStatus>>,
     /// What the scanner said when we did not understand it; goes into the report.
     scan_trouble: Mutex<Option<String>>,
+    /// The page counter of this machine does not move while it prints: do not wait for it again.
+    deaf_counter: AtomicBool,
+    /// How the counter moved during the latest print; goes into the report.
+    paper_log: Mutex<String>,
+    /// Jobs that are not over, as last told. For a page that is opened while they run.
+    running: Mutex<BTreeMap<String, JobUpdate>>,
     /// The front of a two-sided copy, until its back is on the paper.
     copy_front: Mutex<Option<(PathBuf, u16)>>,
     visible: watch::Sender<bool>,
@@ -75,6 +83,12 @@ pub(crate) struct Inner {
     last_prewake: Mutex<Option<Instant>>,
     shutdown: CancellationToken,
 }
+
+/// How often the page counter is read during a print, and how long it may stand still while the
+/// machine is at work, or says that it is not.
+const COUNTER_PAUSE: Duration = Duration::from_millis(700);
+const COUNTER_BUSY: Duration = Duration::from_secs(60);
+const COUNTER_IDLE: Duration = Duration::from_secs(20);
 
 /// A sleeping printer accepts a connection sooner than this.
 const LOOK_AROUND_AFTER: Duration = Duration::from_secs(4);
@@ -102,6 +116,9 @@ impl Engine {
             device: Arc::new(Semaphore::new(1)),
             status: Mutex::new(None),
             scan_trouble: Mutex::new(None),
+            deaf_counter: AtomicBool::new(false),
+            paper_log: Mutex::default(),
+            running: Mutex::default(),
             copy_front: Mutex::new(None),
             visible: watch::channel(true).0,
             poll_now: Notify::new(),
@@ -283,6 +300,31 @@ impl Engine {
         self.inner.jobs.cancel(id);
     }
 
+    /// Jobs that run or wait, oldest first.
+    pub fn running_jobs(&self) -> Vec<JobUpdate> {
+        let mut jobs: Vec<_> = lock(&self.inner.running).values().cloned().collect();
+        jobs.sort_by_key(|j| j.id.trim_start_matches("job-").parse::<u64>().unwrap_or_default());
+        jobs
+    }
+
+    /// Leaving now would cut something off.
+    pub fn is_busy(&self) -> bool {
+        bp_print::ending() || !lock(&self.inner.running).is_empty()
+    }
+
+    /// The app is closed: nothing of it goes on, except what `keep` names. Returns when the printer
+    /// has been told the end of what it was receiving, or after `patience`.
+    pub async fn end_jobs(&self, keep: impl Fn(&str) -> bool, patience: Duration) {
+        let ids: Vec<_> = self.running_jobs().into_iter().map(|j| j.id).filter(|id| !keep(id)).collect();
+        ids.iter().for_each(|id| self.cancel_job(id));
+        let over = async {
+            while bp_print::ending() || self.running_jobs().iter().any(|j| ids.contains(&j.id)) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let _ = tokio::time::timeout(patience, over).await;
+    }
+
     // --------------------------------------------------- scanned pages ---
 
     pub async fn page_image(&self, page_id: &str, max_px: u32) -> Result<Vec<u8>> {
@@ -384,6 +426,14 @@ impl Engine {
 
 impl Inner {
     pub(crate) fn emit(&self, event: Event) {
+        if let Event::Job(job) = &event {
+            let mut running = lock(&self.running);
+            if job.phase.is_final() {
+                running.remove(&job.id);
+            } else {
+                running.insert(job.id.clone(), job.clone());
+            }
+        }
         let _ = self.events.send(event);
     }
 
@@ -532,8 +582,9 @@ impl Inner {
     async fn print_file(self: &Arc<Self>, request: &PrintRequest, ctx: &JobCtx) -> Result<()> {
         let ip = self.ready_address(ctx).await?;
         let target = (ip, self.ports.raw).into();
+        let ctx = &self.with_paper(ip, ctx);
         let result = bp_print::print_document(target, request, self.documents.password(&request.path).as_deref(), ctx).await;
-        self.explain(ip, result).await
+        self.finish_print(ip, result, ctx).await
     }
 
     async fn scan_to(self: &Arc<Self>, request: &ScanRequest, dir: &Path, ctx: &JobCtx) -> Result<Vec<ScannedPage>> {
@@ -608,7 +659,7 @@ impl Inner {
         Ok((page.path, page.dpi))
     }
 
-    async fn print_original(&self, request: &CopyRequest, path: &Path, dpi: u16, ctx: &JobCtx) -> Result<()> {
+    async fn print_original(self: &Arc<Self>, request: &CopyRequest, path: &Path, dpi: u16, ctx: &JobCtx) -> Result<()> {
         ctx.report(JobPhase::Processing, None, None, None);
         let path = path.to_path_buf();
         let gray = blocking(move || pages::decode_gray(&path, dpi)).await?;
@@ -626,8 +677,82 @@ impl Inner {
         }
         let printer = self.require_printer()?;
         let target = (printer.ip, self.ports.raw).into();
+        let ctx = &self.with_paper(printer.ip, ctx);
         let result = bp_print::print_gray(target, gray, "Copy", &options, request.zoom_percent.clamp(25, 400), ctx).await;
-        self.explain(printer.ip, result).await
+        self.finish_print(printer.ip, result, ctx).await
+    }
+
+    /// Follows the machine's page counter, so that a print stays only a few pages ahead of the paper.
+    /// Ends with the job: the receiver lives in its context.
+    fn with_paper(self: &Arc<Self>, ip: IpAddr, ctx: &JobCtx) -> JobCtx {
+        if self.deaf_counter.load(Ordering::Relaxed) {
+            return ctx.clone();
+        }
+        let (tx, rx) = watch::channel(Some(0));
+        let engine = self.clone();
+        *lock(&self.paper_log) = String::new();
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let (mut first, mut silent, mut moved) = (None, 0, Instant::now());
+            loop {
+                let status = tokio::select! {
+                    status = bp_net::fetch_status(ip, engine.ports) => status,
+                    _ = tx.closed() => return,
+                };
+                match (status.page_count, first) {
+                    (None, _) => silent += 1,
+                    (Some(count), None) => (first, moved) = (Some(count), Instant::now()),
+                    (Some(count), Some(from)) => {
+                        silent = 0;
+                        let out = Some(count.saturating_sub(from));
+                        if tx.send_if_modified(|now| std::mem::replace(now, out) != out) {
+                            moved = Instant::now();
+                            let line = format!("{}s:{} ", started.elapsed().as_secs(), count.saturating_sub(from));
+                            let mut log = lock(&engine.paper_log);
+                            if log.len() < 600 {
+                                log.push_str(&line);
+                            }
+                        }
+                    }
+                }
+                let patience = match status.state {
+                    // Out of paper it waits for as long as the user needs.
+                    DeviceState::Attention => {
+                        moved = Instant::now();
+                        COUNTER_BUSY
+                    }
+                    DeviceState::Printing | DeviceState::WarmingUp | DeviceState::Sleeping => COUNTER_BUSY,
+                    _ => COUNTER_IDLE,
+                };
+                if silent >= 4 || moved.elapsed() > patience {
+                    // Never moved although it should have: do not lose this time with every job.
+                    if *tx.borrow() == Some(0) {
+                        engine.deaf_counter.store(true, Ordering::Relaxed);
+                        lock(&engine.paper_log).push_str("no count");
+                    }
+                    let _ = tx.send(None);
+                    return;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(COUNTER_PAUSE) => {}
+                    _ = tx.closed() => return,
+                }
+            }
+        });
+        ctx.with_paper(rx)
+    }
+
+    /// The last sheet may still be on its way when it is counted.
+    async fn finish_print(&self, ip: IpAddr, result: Result<()>, ctx: &JobCtx) -> Result<()> {
+        self.explain(ip, result).await?;
+        let until = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < until && !ctx.cancel.is_cancelled() {
+            if bp_net::fetch_status(ip, self.ports).await.state != DeviceState::Printing {
+                break;
+            }
+            tokio::time::sleep(COUNTER_PAUSE).await;
+        }
+        Ok(())
     }
 
     /// "Connection lost" is useless when the machine can tell us that it is out of paper.
@@ -662,6 +787,10 @@ impl Inner {
                 out.push_str(&bp_net::capture_report(p.ip, self.ports, network.host.ssid.as_deref(), progress).await);
             }
             None => out.push_str("printer: none selected\n"),
+        }
+        let paper = lock(&self.paper_log).clone();
+        if !paper.is_empty() {
+            let _ = writeln!(out, "last print, pages out: {paper}");
         }
         if let Some(trouble) = &*lock(&self.scan_trouble) {
             let _ = writeln!(out, "[last failed scan]\n{trouble}");

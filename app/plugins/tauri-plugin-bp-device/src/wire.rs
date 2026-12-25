@@ -40,6 +40,7 @@ pub enum Event {
     Incoming(Paths<Vec<PathBuf>>),
     Visible { visible: bool },
     CancelJob { id: String },
+    Closed {},
 }
 
 impl From<Event> for DeviceEvent {
@@ -49,6 +50,7 @@ impl From<Event> for DeviceEvent {
             Event::Incoming(p) => Self::Incoming(p.paths),
             Event::Visible { visible } => Self::Visible(visible),
             Event::CancelJob { id } => Self::CancelJob(id),
+            Event::Closed {} => Self::Closed,
         }
     }
 }

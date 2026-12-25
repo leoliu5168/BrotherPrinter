@@ -4,6 +4,7 @@ mod fonts;
 mod halftone;
 mod hbp;
 mod job;
+pub use job::ending;
 
 use bp_types::*;
 use document::{strips, Document, Layout, Picture, Placement};

@@ -39,6 +39,7 @@ pub fn all() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         start_copy,
         print_scanned,
         cancel_job,
+        running_jobs,
         page_image,
         rotate_page,
         delete_page,
@@ -221,6 +222,12 @@ async fn print_scanned(shell: State<'_, Shell>, page_ids: Vec<String>, options: 
 async fn cancel_job(shell: State<'_, Shell>, id: String) -> Result<()> {
     shell.engine.cancel_job(&id);
     Ok(())
+}
+
+/// For a page that is opened while something runs: it must not go on unseen.
+#[tauri::command]
+async fn running_jobs(shell: State<'_, Shell>) -> Result<Vec<JobUpdate>> {
+    Ok(shell.engine.running_jobs())
 }
 
 // ---------------------------------------------------------- scanned pages ---

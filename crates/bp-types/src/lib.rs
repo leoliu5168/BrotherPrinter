@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::path::PathBuf;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 pub use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------- printer ---
@@ -412,12 +412,18 @@ pub struct Progress {
 pub struct JobCtx {
     pub cancel: CancellationToken,
     pub progress: mpsc::UnboundedSender<Progress>,
+    /// Sides of paper this job has put out so far, as the machine counts them; `None` when it
+    /// cannot be told. A print stays only a few pages ahead of it.
+    pub paper: Option<watch::Receiver<Option<u32>>>,
 }
 
 impl JobCtx {
     pub fn new() -> (Self, mpsc::UnboundedReceiver<Progress>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self { cancel: CancellationToken::new(), progress: tx }, rx)
+        (Self { cancel: CancellationToken::new(), progress: tx, paper: None }, rx)
+    }
+    pub fn with_paper(&self, paper: watch::Receiver<Option<u32>>) -> Self {
+        Self { paper: Some(paper), ..self.clone() }
     }
     pub fn report(&self, phase: JobPhase, progress: Option<f32>, page: Option<u32>, pages: Option<u32>) {
         let _ = self.progress.send(Progress { phase, progress, page, pages });

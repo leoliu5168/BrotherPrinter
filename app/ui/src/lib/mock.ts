@@ -238,6 +238,11 @@ export function create(): Api {
       return job('copy', '', [['waking', 7000], ['connecting', 500], ...scan, ...print]);
     },
     printScanned: async () => job('print', '', [['connecting', 300], ['sending', 5000, true]]),
+    // ?left=1: a print of the time before the page was opened.
+    runningJobs: async () => {
+      if (query.get('left')) job('print', '上次的檔案.pdf', [['sending', 60000, true]]);
+      return [];
+    },
     cancelJob: async (id) => void cancelled.add(id),
     async pageImage(id, maxPx) {
       await sleep(80);

@@ -28,6 +28,7 @@ export function create(): Api {
     startScan: (request) => invoke('start_scan', { request }),
     startCopy: (request) => invoke('start_copy', { request }),
     printScanned: (pageIds, options) => invoke('print_scanned', { pageIds, options }),
+    runningJobs: () => invoke('running_jobs'),
     cancelJob: (id) => invoke('cancel_job', { id }),
     pageImage: (pageId, maxPx) => image('image/jpeg', 'page_image', { pageId, maxPx }),
     rotatePage: (pageId) => invoke('rotate_page', { pageId }),

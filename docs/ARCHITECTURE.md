@@ -47,6 +47,7 @@
 | `document_preview` | `{path, page, maxPx}` | `ArrayBuffer` PNG |
 | `start_print` / `start_scan` / `start_copy` | `{request}` | job id `string` |
 | `cancel_job` | `{id}` | – |
+| `running_jobs` | – | `JobUpdate[]`（畫面重開時，讓還在跑的工作看得見） |
 | `page_image` | `{pageId, maxPx}` | `ArrayBuffer` JPEG |
 | `rotate_page` / `delete_page` | `{pageId}` | `ScannedPage` / – |
 | `save_scan` | `{pageIds, format, name}` | `string \| null` 可讀的存放位置；電腦會先問位置，手機存到 下載/SwiftPrint |
@@ -119,3 +120,10 @@ PJL 標頭 + `ESC *b1030m` 壓縮點陣（DeviceID 的 `CMD:PJL,XL2HB`）。格�
   舊格式 doc/ppt/xls 若無法轉，回 `UnsupportedFile`，UI 說明可另存為 docx/pptx/xlsx 或 PDF。
 - 其他程式直接按「列印」：Windows 靠一鍵安裝建立的系統印表機；
   Android 靠本 App 註冊的 `PrintService`，由 Word/PowerPoint/Chrome 自己排版後交給我們印（最準）。
+
+## 以當下為主
+
+- 在哪一個畫面按開始，就做那件事；其他模式還在跑、在排隊或做到一半的工作會停掉（`store.takeOver`）。只切換畫面不影響工作。
+- 印表機有幾十頁的記憶體，收進去的頁面無法收回，會印在下一份工作之前。所以列印最多只比紙張快 3 頁：引擎讀印表機的頁數計數器（SNMP），經由 `JobCtx::paper` 告訴 `bp-print`。計數器不動時（20 秒閒置或 60 秒忙碌）改為直接送完，並記住這台不必再等。
+- 工作「完成」是指紙已經出來，不是資料送完。
+- 關閉 App（手機從最近使用清單滑掉、電腦關視窗）會取消工作，並把正在傳的那一頁正確結束後才離開。

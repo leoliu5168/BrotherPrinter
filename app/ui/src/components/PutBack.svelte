@@ -6,7 +6,7 @@
   import Steps from './Steps.svelte';
 </script>
 
-<Steps label="把印好的整疊紙，直接放回下面的紙匣" steps={['等紙都出來，從上面拿起整疊紙', '不要翻面，也不要轉方向', '直接放進下面的紙匣，疊在最上層']}>
+<Steps label="把印好的整疊紙，直接放回下面的紙匣" steps={['從上面拿起剛印好的紙', '不要翻面，也不要轉方向', '直接放進下面的紙匣，疊在最上層']}>
   <ellipse cx="150" cy="178" rx="126" ry="9" fill="var(--d-shadow)" />
   <rect x="42" y="38" width="196" height="92" rx="24" fill="var(--d-body)" />
   <rect x="42" y="62" width="196" height="3" fill="var(--d-line)" />

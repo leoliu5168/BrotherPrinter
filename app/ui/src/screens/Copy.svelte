@@ -9,7 +9,7 @@
   import Slider from '../components/Slider.svelte';
   import Stepper from '../components/Stepper.svelte';
   import TurnOver from '../components/TurnOver.svelte';
-  import { copyStepCopy, phaseCopy, qualityCopy, statusCopy, waitCopy } from '../lib/copy';
+  import { copyDoing, copyStepCopy, phaseCopy, qualityCopy, statusCopy, waitCopy } from '../lib/copy';
   import { activityOf, describe } from '../lib/machine';
   import { app, isFinal } from '../lib/store.svelte';
   import type { PrintQuality, Sides } from '../lib/types';
@@ -21,12 +21,13 @@
   let sides = $state<Sides>('one');
   let sending = $state(false);
   const both = $derived(app.copying);
-  const STEPS = ['front', 'back', 'finish'] as const;
-  const at = $derived(both ? STEPS.indexOf(both.step) : 0);
+  const STEPS = ['掃第一面', '掃第二面', '印一面', '印另一面'];
   const later = () => app.copying && (app.copying.ask = false);
 
   const job = $derived(app.shown?.kind === 'copy' ? app.shown : null);
   const running = $derived(!!job && !isFinal(job));
+  /** Of four: scan, scan, print, print. */
+  const at = $derived(!both ? 0 : both.job && job ? copyDoing(both.step, both.scanned).nth - 1 : { front: 0, back: 1, finish: 3 }[both.step]);
   const activity = $derived(activityOf(app.status, app.shown));
   const blocked = $derived(app.status?.alerts.some((a) => a.severity === 'error') || app.status?.state === 'offline');
   const seconds = $derived(job ? (app.now - job.since) / 1000 : 0);
@@ -48,7 +49,7 @@
     <div class="art"><Glass running={activity === 'scanning'} progress={job?.phase === 'scanning' ? job.progress : null} label={describe(app.status)} /></div>
     <div class="say" aria-live="polite">
       {#if running && job}
-        <h1>{both?.job ? copyStepCopy[both.step].doing : phaseCopy[job.phase]}</h1>
+        <h1>{both?.job ? copyDoing(both.step, both.scanned).text : phaseCopy[job.phase]}</h1>
         <p class="muted">{waitCopy(job.phase, seconds) ?? '可以離開這個畫面，影印會繼續。'}</p>
       {:else if blocked}
         <h1 class="bad">{statusCopy(app.status).title}</h1>
@@ -81,7 +82,7 @@
         {#if !both.job}<div class="portion" role="status">
           <span class="dots" aria-hidden="true">{#each STEPS as step, i (step)}<i class={{ past: i < at, now: i === at }}></i>{/each}</span>
           <strong>{both.failed ? '這一步沒有完成' : copyStepCopy[both.step].before}</strong>
-          <span class="small">{both.failed ? '掃好的第一面還在。確認印表機和紙張後再試一次。' : `雙面影印，第 ${at + 1} 步，共 3 步`}</span>
+          <span class="small">{both.failed ? '掃好的第一面還在。確認印表機和紙張後再試一次。' : `雙面影印，第 ${at + 1} 步，共 4 步`}</span>
         </div>{/if}
         <div class="pair">
         <button class="btn btn-line btn-big" data-act="copy-stop" onclick={stop}>不印了</button>

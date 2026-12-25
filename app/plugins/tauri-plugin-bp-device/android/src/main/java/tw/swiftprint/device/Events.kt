@@ -24,6 +24,9 @@ internal object Events {
 
     fun incoming(paths: List<String>) = send("incoming") { put("paths", JSONArray(paths)) }
 
+    /** The user has closed the app. */
+    fun closed() = send("closed") {}
+
     fun cancelJob(id: String) = send("cancelJob") { put("id", id) }
 
     private fun send(name: String, fill: JSObject.() -> Unit) {

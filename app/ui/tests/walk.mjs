@@ -252,6 +252,68 @@ async function many(size, letters) {
   await d.page.waitForSelector('[data-act=start-print] >> visible=true');
   await d.page.close();
 
+  // What was stopped does not come out in place of the copy.
+  const o = await open(size, 'speed=2&scenario=ready&pages=6&pick=舊檔.pdf', letters);
+  const old = () => o.page.evaluate(() => /列印/.test(document.querySelector('.strip:not(.cancelled)')?.innerText ?? ''));
+  await nav(o.page, 'print');
+  await o.page.click('[data-act=pick]');
+  await o.page.waitForSelector('[data-act=organize]');
+  await both(o.page);
+  await shut(o.page);
+  await start(o.page, 'start-print');
+  await o.page.waitForSelector('.pct');
+  await start(o.page, 'stop-batch');
+  await o.page.waitForFunction(() => !document.querySelector('.strip:not(.cancelled)'));
+  await nav(o.page, 'copy');
+  await start(o.page, 'start-copy');
+  await o.page.waitForSelector('.strip:not(.cancelled)');
+  if ((await old()) || (await o.page.isVisible('dialog'))) problems.push(`${tag}: a stopped print is still there when copying`);
+  await o.page.click('.strip .act');
+  await o.page.waitForTimeout(300);
+  // The screen with the key that is pressed decides, back and forth, and nothing old goes on.
+  const now = (word) =>
+    o.page.waitForFunction((word) => {
+      const card = document.querySelector('.strip:not(.cancelled, .done)');
+      return card && new RegExp(`^\\s*(\\d+\\s*%\\s*)?${word}`).test(card.innerText) && !/後面還有/.test(card.innerText);
+    }, word);
+  const press = async (mode, word) => {
+    await nav(o.page, mode);
+    await start(o.page, `start-${mode}`);
+    await now(word);
+  };
+  await o.page.evaluate(() => 0);
+  await nav(o.page, 'print');
+  await start(o.page, 'start-print');
+  await now('列印');
+  await nav(o.page, 'scan');
+  await now('列印'); // looking around stops nothing
+  await press('scan', '掃描');
+  await press('copy', '影印');
+  await o.page.waitForTimeout(300);
+  await free(o, `${tag}-took-over`);
+  await press('print', '列印');
+  await press('copy', '影印');
+  await press('scan', '掃描');
+  // Another file: the unfinished other side of the first one is no longer offered.
+  await o.page.click('.strip .act');
+  await nav(o.page, 'print');
+  await start(o.page, 'start-print');
+  await o.page.waitForSelector('dialog [data-act=other-side]', { timeout: 20_000 });
+  await o.page.click('dialog >> text=等一下');
+  await o.page.evaluate(() => dispatchEvent(new CustomEvent('mock-open', { detail: ['新檔.pdf'] })));
+  await o.page.waitForSelector('text=新檔.pdf');
+  await o.page.waitForSelector('[data-act=start-print]:not([disabled]) >> visible=true');
+  if (await o.page.isVisible('[data-act=next-portion]')) problems.push(`${tag}: a new file still offers the other side of the old one`);
+  await o.page.close();
+
+  // What is left from before the app was opened again is seen, and gives way.
+  const l = await say('scenario=ready&left=1');
+  await l.page.waitForSelector('text=上次的檔案.pdf');
+  await nav(l.page, 'copy');
+  await start(l.page, 'start-copy');
+  await l.page.waitForFunction(() => /影印/.test(document.querySelector('.strip:not(.cancelled)')?.innerText ?? ''));
+  await l.page.close();
+
   const f = await say('scenario=offline&pages=300&pick=手冊.pdf');
   await nav(f.page, 'print');
   await f.page.click('[data-act=pick]');
@@ -531,7 +593,11 @@ async function tour(size, theme) {
     await c.page.waitForSelector('.strip:not(.done)');
     if (await c.page.isVisible('dialog')) problems.push(`${size}: a long print asks before it starts`);
     await look(c, `${tag}-print-much`);
+    // It still prints: clearing asks, and stopping really stops.
     await c.page.click('[data-act=clear-docs]');
+    await look(c, `${tag}-print-clear`);
+    await c.page.click('[data-act=stop-clear]');
+    await c.page.waitForSelector('.strip.cancelled');
     await c.page.waitForSelector('[data-act=pick]');
     await nav(c.page, 'scan');
     if (size === 'phone') await c.page.click('[data-chip=dpi]');

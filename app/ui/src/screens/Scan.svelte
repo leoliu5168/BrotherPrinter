@@ -94,7 +94,8 @@
     list.forEach((id) => app.kept.delete(id));
   }
 
-  const begin = () => ((app.askedDpi = dpi), app.run(app.api.startScan({ dpi, color, paper, brightness: 50, contrast: 50, route: 'auto' })));
+  const begin = () => (app.takeOver('scan'), start());
+  const start = () => ((app.askedDpi = dpi), app.run(app.api.startScan({ dpi, color, paper, brightness: 50, contrast: 50, route: 'auto' })));
   const size = $derived(pages.reduce((n, p) => n + p.bytes, 0));
   /** Messengers and mail take about this much. */
   const SENDABLE = 20e6;
@@ -119,7 +120,8 @@
     });
   /** What is saved stays as it was scanned; what is sent has to get through. */
   const share = () => busy('share', () => app.run(app.api.shareScan(ids, tooLarge ? 'pdfSmall' : format, name())));
-  const print = () => app.run(app.api.printScanned(ids, defaultOptions()));
+  const print = () => (app.takeOver('print'), printPages());
+  const printPages = () => app.run(app.api.printScanned(ids, defaultOptions()));
 
   async function rotate(p: ScannedPage) {
     const turned = await app.run(app.api.rotatePage(p.id));

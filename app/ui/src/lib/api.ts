@@ -58,6 +58,8 @@ export interface Api {
   startScan(request: ScanRequest): Promise<string>;
   startCopy(request: CopyRequest): Promise<string>;
   printScanned(pageIds: string[], options: PrintOptions): Promise<string>;
+  /** What still runs when the page is opened. */
+  runningJobs(): Promise<JobUpdate[]>;
   cancelJob(id: string): Promise<void>;
   pageImage(pageId: string, maxPx: number): Promise<Blob>;
   rotatePage(pageId: string): Promise<ScannedPage>;

@@ -7,10 +7,11 @@ use crate::hbp;
 use bp_types::*;
 use std::net::SocketAddr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const REFUSED_PAUSE: Duration = Duration::from_millis(300);
@@ -18,6 +19,11 @@ const REFUSED_PAUSE: Duration = Duration::from_millis(300);
 const CLEANUP_LIMIT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const QUEUED_CHUNKS: usize = 4;
+/// The printer has room for dozens of pages and prints whatever it has, also after a cancel, after
+/// the app is gone, and before anything that comes later. Three keep it going without a pause.
+const PAGES_AHEAD: u32 = 3;
+/// Cancelled jobs that are still being ended properly.
+static ENDING: AtomicUsize = AtomicUsize::new(0);
 /// Enough for full speed over Wi-Fi at 20 ms.
 const SEND_BUFFER: usize = 256 << 10;
 
@@ -85,13 +91,26 @@ pub async fn run(
         _ = ctx.cancel.cancelled() => return Err(AppError::cancelled()),
     };
 
+    let mut paper = ctx.paper.clone();
+    let (mut page, mut pages) = (0, 0);
     let mut page_open = false;
     let mut next = Some(Ok(first));
     let mut start = hbp::job_start(&title);
     while let Some(chunk) = next {
         let (error, unsent) = match chunk {
+            Ok(chunk) if chunk.page != page && !has_room(&paper, chunk.page) => {
+                // Between two pages nothing is open, so this is a good place to wait and to stop.
+                match wait_for_room(&mut paper, &chunk, Some(&socket), ctx).await {
+                    Ok(()) => {
+                        next = Some(Ok(chunk));
+                        continue;
+                    }
+                    Err(e) => (e, Vec::new()),
+                }
+            }
             Ok(chunk) => {
-                ctx.report(JobPhase::Sending, Some(chunk.done), Some(chunk.page), Some(chunk.pages));
+                (page, pages) = (chunk.page, chunk.pages);
+                tell(ctx, &paper, chunk.done, page, pages);
                 let mut bytes = std::mem::take(&mut start);
                 bytes.extend_from_slice(&chunk.bytes);
                 page_open = chunk.page_open;
@@ -122,8 +141,58 @@ pub async fn run(
         return Err(e);
     }
     close(socket).await;
+    // Done is when the paper is there, not when the data is gone.
+    let last = Chunk { bytes: Vec::new(), page: pages + PAGES_AHEAD, pages, done: 1.0, page_open: false };
+    wait_for_room(&mut paper, &last, None, ctx).await?;
     ctx.report(JobPhase::Sending, Some(1.0), None, None);
     Ok(())
+}
+
+type Paper = Option<watch::Receiver<Option<u32>>>;
+
+fn out(paper: &Paper) -> Option<u32> {
+    paper.as_ref().and_then(|p| *p.borrow())
+}
+
+fn has_room(paper: &Paper, page: u32) -> bool {
+    out(paper).is_none_or(|out| out + PAGES_AHEAD >= page)
+}
+
+/// Half of the way is the data, the other half the paper.
+fn tell(ctx: &JobCtx, paper: &Paper, sent: f32, page: u32, pages: u32) {
+    match out(paper) {
+        Some(out) => {
+            let out = out.min(pages);
+            let done = (sent + out as f32 / pages.max(1) as f32) / 2.0;
+            ctx.report(JobPhase::Sending, Some(done), Some((out + 1).min(pages)), Some(pages));
+        }
+        None => ctx.report(JobPhase::Sending, Some(sent), Some(page.min(pages)), Some(pages)),
+    }
+}
+
+/// Until the machine has put out enough pages for this one, or nobody can tell any more.
+async fn wait_for_room(paper: &mut Paper, chunk: &Chunk, socket: Option<&TcpStream>, ctx: &JobCtx) -> Result<()> {
+    while !has_room(paper, chunk.page) {
+        let sent = if chunk.bytes.is_empty() { 1.0 } else { (chunk.page - 1) as f32 / chunk.pages.max(1) as f32 };
+        tell(ctx, paper, sent, chunk.page, chunk.pages);
+        let Some(watching) = paper else { return Ok(()) };
+        tokio::select! {
+            changed = watching.changed() => if changed.is_err() {
+                *paper = None;
+            },
+            _ = ctx.cancel.cancelled() => return Err(AppError::cancelled()),
+            _ = tokio::time::sleep(Duration::from_secs(3)) => if socket.is_some_and(gone) {
+                return Err(AppError::new(ErrorCode::ConnectionLost, "the printer stopped answering"));
+            },
+        }
+    }
+    Ok(())
+}
+
+/// Whether a cancelled job is still being ended. Leaving now could leave the printer in the middle
+/// of a page, and it would take the next job for the rest of it.
+pub fn ending() -> bool {
+    ENDING.load(Ordering::Relaxed) > 0
 }
 
 async fn connect(target: SocketAddr) -> Result<TcpStream> {
@@ -198,10 +267,12 @@ fn end_early(socket: TcpStream, unsent: Vec<u8>, page_open: bool, title: &str) {
 }
 
 fn finish_in_background(mut socket: TcpStream, tail: Vec<u8>) {
+    ENDING.fetch_add(1, Ordering::Relaxed);
     tokio::spawn(async move {
         if let Ok(Ok(())) = tokio::time::timeout(CLEANUP_LIMIT, socket.write_all(&tail)).await {
             close(socket).await;
         }
+        ENDING.fetch_sub(1, Ordering::Relaxed);
     });
 }
 
@@ -243,12 +314,11 @@ fn render(mut document: Document, plan: &Plan, tx: &mpsc::Sender<Result<Chunk>>)
     let sheet = Sheet::new(plan.paper, dpi(plan.quality));
     let screen = Screen::new(sheet.dpi, plan.darkness, plan.levels);
     let copies = plan.copies.max(1);
-    // One page: let the printer repeat it. Several: send the whole set again, so that copies
-    // come out sorted; rendering is far faster than printing.
-    let (repeat, sets) = if plan.pages.len() == 1 { (copies, 1) } else { (1, copies) };
-    let total = plan.pages.len() as u32 * u32::from(sets);
+    // Send the whole set again, so that copies come out sorted; rendering is far faster than
+    // printing. The printer could repeat a single page by itself, but then nothing would stop it.
+    let total = plan.pages.len() as u32 * u32::from(copies);
 
-    let mut bytes = hbp::page_setup(plan.paper, plan.quality, repeat);
+    let mut bytes = hbp::page_setup(plan.paper, plan.quality, 1);
     let mut scratch = Vec::new();
     let mut gray = Vec::new();
     let mut bits = vec![0u8; sheet.stride * hbp::LINES_PER_BAND];

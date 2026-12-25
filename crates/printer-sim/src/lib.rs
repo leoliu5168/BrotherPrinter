@@ -87,6 +87,13 @@ pub struct Options {
     pub scan_time: Duration,
     /// Accept print data and then stop reading.
     pub stall_print: bool,
+    /// Which original lies on the glass; each number is another one.
+    pub glass: u8,
+    /// Time for a page to come out. Zero: at once. Data is taken in as fast as it comes, as by
+    /// the real machine, which has memory for dozens of pages.
+    pub page_time: Duration,
+    /// The page counter only moves when this is set, as nobody promises that it does.
+    pub counts: bool,
 }
 
 impl Default for Options {
@@ -108,6 +115,9 @@ impl Default for Options {
             info_status: true,
             scan_time: Duration::from_millis(100),
             stall_print: false,
+            glass: 0,
+            page_time: Duration::ZERO,
+            counts: true,
         }
     }
 }
@@ -121,6 +131,10 @@ pub(crate) struct Shared {
     pub snmp_requests: AtomicU32,
     pub scan_connections: AtomicU32,
     pub raw_connections: AtomicU32,
+    /// Pages that came out, pages in memory, and the most there ever were.
+    pub printed: AtomicU32,
+    pub held: AtomicU32,
+    pub most_held: AtomicU32,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -171,6 +185,9 @@ impl Sim {
             snmp_requests: AtomicU32::new(0),
             scan_connections: AtomicU32::new(0),
             raw_connections: AtomicU32::new(0),
+            printed: AtomicU32::new(0),
+            held: AtomicU32::new(0),
+            most_held: AtomicU32::new(0),
         });
         let stop = CancellationToken::new();
         let port = |a: std::io::Result<SocketAddr>| a.expect("local address").port();
@@ -195,6 +212,12 @@ impl Sim {
                 scanner::serve(s, shared).await
             }),
             serve(http, &stop, &shared, |s, _| async move { web(s).await }),
+            tokio::spawn({
+                let work = stop.clone().run_until_cancelled_owned(paper(shared.clone()));
+                async move {
+                    work.await;
+                }
+            }),
         ];
         sim
     }
@@ -225,6 +248,14 @@ impl Sim {
     pub fn snmp_requests(&self) -> u32 {
         self.shared.snmp_requests.load(Ordering::Relaxed)
     }
+    /// Pages that came out of the machine.
+    pub fn printed(&self) -> u32 {
+        self.shared.printed.load(Ordering::Relaxed)
+    }
+    /// Pages that waited in its memory at the worst moment.
+    pub fn most_held(&self) -> u32 {
+        self.shared.most_held.load(Ordering::Relaxed)
+    }
     pub fn raw_connections(&self) -> u32 {
         self.shared.raw_connections.load(Ordering::Relaxed)
     }
@@ -250,6 +281,23 @@ where
     })
 }
 
+const PAGE_END: &[u8] = b"1030M\x0c";
+
+/// Puts out what is in memory, page by page.
+async fn paper(shared: Arc<Shared>) {
+    loop {
+        let o = shared.get();
+        let stuck = matches!(o.condition, Condition::NoPaper | Condition::PaperJam | Condition::CoverOpen);
+        if stuck || shared.held.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            continue;
+        }
+        tokio::time::sleep(o.page_time).await;
+        shared.printed.fetch_add(1, Ordering::Relaxed);
+        shared.held.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 async fn print(mut socket: TcpStream, shared: Arc<Shared>) -> std::io::Result<()> {
     shared.raw_connections.fetch_add(1, Ordering::Relaxed);
     shared.touch().await;
@@ -262,7 +310,17 @@ async fn print(mut socket: TcpStream, shared: Arc<Shared>) -> std::io::Result<()
             continue;
         }
         match socket.read(&mut buf).await {
-            Ok(n) if n > 0 => job.extend_from_slice(&buf[..n]),
+            Ok(n) if n > 0 => {
+                let from = job.len().saturating_sub(PAGE_END.len() - 1);
+                job.extend_from_slice(&buf[..n]);
+                let pages = job[from..].windows(PAGE_END.len()).filter(|w| *w == PAGE_END).count() as u32;
+                if o.page_time.is_zero() {
+                    shared.printed.fetch_add(pages, Ordering::Relaxed);
+                } else {
+                    let held = shared.held.fetch_add(pages, Ordering::Relaxed) + pages;
+                    shared.most_held.fetch_max(held, Ordering::Relaxed);
+                }
+            }
             _ => break,
         }
     }

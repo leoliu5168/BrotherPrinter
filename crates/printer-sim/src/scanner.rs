@@ -41,7 +41,8 @@ pub async fn serve(mut socket: TcpStream, shared: Arc<Shared>) -> std::io::Resul
                 let Some(&[x0, y0, x1, y1]) = field("A=").map(numbers).as_deref() else {
                     return socket.write_all(&[0xE3]).await;
                 };
-                let page = Page { width: (x1 - x0) as u16, height: (y1 - y0) as u16, dpi: dpi as f32, grey };
+                let page =
+                    Page { width: (x1 - x0) as u16, height: (y1 - y0) as u16, dpi: dpi as f32, grey, glass: shared.get().glass };
                 return send_page(&mut socket, &shared, page).await;
             }
             _ => return Ok(()),
@@ -70,12 +71,14 @@ struct Page {
     height: u16,
     dpi: f32,
     grey: bool,
+    glass: u8,
 }
 
 impl Page {
     fn pixel(&self, x: u16, y: u16) -> [u8; 3] {
         let (mx, my) = (f32::from(x) / self.dpi * 25.4, f32::from(y) / self.dpi * 25.4);
-        if (15.0..45.0).contains(&mx) && (15.0..25.0).contains(&my) {
+        let down = 30.0 * f32::from(self.glass);
+        if (15.0..45.0).contains(&mx) && (15.0 + down..25.0 + down).contains(&my) {
             return [200, 40, 30]; // red bar, top left
         }
         let row = (my / 6.0) as u32;

@@ -1,6 +1,6 @@
 <!-- What the machine is doing for us right now. Stays out of the way and never blocks anything. -->
 <script lang="ts">
-  import { copyStepCopy, errorCopy, jobKindCopy, jobLine, jobTitle, stepsOf } from '../lib/copy';
+  import { copyDoing, copyStepCopy, errorCopy, jobKindCopy, jobLine, jobTitle, statusCopy, stepsOf } from '../lib/copy';
   import { app, isFinal } from '../lib/store.svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
@@ -20,12 +20,16 @@
   );
   /** Which part of something longer it is. */
   const doing = $derived.by(() => {
-    if (job?.kind === 'copy' && app.copying?.job === job.id) return copyStepCopy[app.copying.step].doing;
+    if (job?.kind === 'copy' && app.copying?.job === job.id) return copyDoing(app.copying.step, app.copying.scanned).text;
     const b = app.batch;
     if (!job || !b?.jobs.includes(job.id)) return '';
     return b.left[0]?.reload ? '第一面' : b.sent.at(-1)?.reload ? '第二面' : '';
   });
   const title = $derived(job ? [job.title || doing ? jobKindCopy[job.kind] : jobTitle(job), doing, job.title].filter(Boolean).join('　') : '');
+  /** Out of paper or jammed: the job waits, and says for what. */
+  const stuck = $derived(
+    job?.phase === 'sending' && app.status?.alerts.some((a) => a.severity === 'error') ? `${statusCopy(app.status).title}，處理好就會繼續` : '',
+  );
   const steps = $derived(job ? stepsOf(job) : { count: 1, at: 0 });
   const over = $derived(!!job && isFinal(job));
   const icons: Record<string, IconName> = { print: 'print', copy: 'copy', scan: 'scan', setup: 'setup' };
@@ -61,7 +65,7 @@
         {/if}
       {:else}
         <strong class="ellipsis">{title}</strong>
-        <span class="line">{turn ? turn.text : jobLine(job, seconds)}{#if queued}　<b class="num">後面還有 {queued} 份</b>{:else if !over && seconds >= 4}　<span class="num">{Math.floor(seconds)} 秒</span>{/if}</span>
+        <span class="line">{turn ? turn.text : stuck || jobLine(job, seconds)}{#if queued}　<b class="num">後面還有 {queued} 份</b>{:else if !over && seconds >= 4}　<span class="num">{Math.floor(seconds)} 秒</span>{/if}</span>
       {/if}
       {#if !over && steps.count > 1}
         <span class="steps" aria-hidden="true">{#each { length: steps.count }, i}<i class={{ past: i < steps.at, now: i === steps.at }}></i>{/each}</span>

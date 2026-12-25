@@ -33,6 +33,12 @@ class JobService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Swiped away from the list of apps. Leaving the app for a moment does not come here. */
+    override fun onTaskRemoved(intent: Intent?) {
+        Events.closed()
+        super.onTaskRemoved(intent)
+    }
+
     fun finish() {
         running = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

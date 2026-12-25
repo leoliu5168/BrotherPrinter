@@ -2,7 +2,7 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { Batch } from './batches';
 import { connect, type Api } from './api';
-import { toAppError } from './copy';
+import { jobKindCopy, toAppError } from './copy';
 import type {
   AppError,
   AppInfo,
@@ -96,10 +96,13 @@ class Store {
     failed: boolean;
     /** Shows how the paper goes back. */
     ask: boolean;
+    options: PrintOptions;
   } | null>(null);
   /** A two-sided copy: the step that runs, or that waits for the user. */
   copying = $state<{
     step: 'front' | 'back' | 'finish';
+    /** The scan of this step is over; what follows is printing. */
+    scanned: boolean;
     job: string | null;
     failed: boolean;
     ask: boolean;
@@ -172,6 +175,8 @@ class Store {
         if (!document.hidden) this.checkPrintService();
       });
     }
+    // What still runs from before is shown, so that it can be stopped.
+    for (const j of await api.runningJobs().catch(() => [])) this.#job(j);
     if (!this.printer) this.choose();
     else void api.getNetworkInfo().catch(() => {});
   }
@@ -208,6 +213,7 @@ class Store {
       // An old failure must not come back once the next job is through.
       this.jobs = [...this.jobs.filter((j) => !isFinal(j)), view];
     }
+    if (update.phase === 'processing' && this.copying?.job === update.id) this.copying.scanned = true;
     if (isFinal(update)) {
       this.#settle(update);
       if (update.kind === 'scan' && update.scanned.length) {
@@ -346,12 +352,33 @@ class Store {
     const at = this.docs.indexOf(doc);
     if (at < 0) return;
     if (doc.state === 'opening') void this.api.cancelDocument();
+    // Its other side would come out for a file that is no longer here.
+    if (this.batchOf(doc)) this.stopPrinting();
     this.docs.splice(at, 1);
     void this.api.closeDocuments([doc.path]).catch(() => {});
     if (this.current >= at && this.current > 0) this.current--;
   }
 
-  /** All documents at once. The files themselves stay, and jobs that were sent go on. */
+  /** Prints that are on their way or wait for their turn. */
+  printing = $derived(this.active.filter((j) => j.kind === 'print'));
+  stopPrinting() {
+    this.batch = null;
+    for (const j of this.printing) void this.run(this.api.cancelJob(j.id));
+  }
+
+  /**
+   * The screen on which the key is pressed decides what happens now. Whatever another mode has left
+   * running, waiting or half done ends here; nothing of it may come out later.
+   */
+  takeOver(kind: 'print' | 'copy' | 'scan') {
+    if (kind !== 'print') this.batch = null;
+    if (kind !== 'copy') this.copying = null;
+    const old = this.active.filter((j) => j.kind !== kind);
+    for (const j of old) void this.run(this.api.cancelJob(j.id));
+    if (old[0]) this.tell(`已停止${jobKindCopy[old[0].kind]}${old[0].title ? `「${old[0].title}」` : ''}，改做${jobKindCopy[kind]}`);
+  }
+
+  /** All documents at once. The files themselves stay. Prints on their way are another matter: ask. */
   clearDocs() {
     if (this.docs.some((d) => d.state === 'opening')) void this.api.cancelDocument();
     void this.api.closeDocuments(this.docs.map((d) => d.path)).catch(() => {});
@@ -362,8 +389,14 @@ class Store {
 
   // ----------------------------------------------------------- both sides ---
 
+  /** Whether the two-sided print in progress is about this document. */
+  batchOf(doc: OpenDoc | null) {
+    const b = this.batch;
+    return !!b && !!doc?.info && [...b.left, ...b.sent].some((x) => x.parts.some((p) => p.path === doc.info!.path));
+  }
   startBatch(left: Batch[]) {
-    this.batch = { left, sent: [], jobs: [], failed: false, ask: false };
+    // Both sides look the same, whatever is set meanwhile.
+    this.batch = { left, sent: [], jobs: [], failed: false, ask: false, options: $state.snapshot(this.options) };
   }
   batchSent(jobs: string[]) {
     const b = this.batch;
@@ -384,14 +417,17 @@ class Store {
   }
 
   async startCopy(request: CopySettings, sides: Sides) {
+    this.takeOver('copy');
+    this.copying = null;
     if (sides === 'one') return void (await this.run(this.api.startCopy({ ...request, side: 'single', turned: false })));
-    this.copying = { step: 'front', job: null, failed: false, ask: false, request, over: sides };
+    this.copying = { step: 'front', scanned: false, job: null, failed: false, ask: false, request, over: sides };
     await this.copyStep();
   }
   async copyStep() {
     const c = this.copying;
     if (!c || c.job) return;
     c.ask = false;
+    c.scanned = false;
     const request = { ...$state.snapshot(c.request), side: c.step, turned: c.step === 'back' && c.over === 'long' };
     const id = await this.run(this.api.startCopy(request));
     if (this.copying !== c) return;

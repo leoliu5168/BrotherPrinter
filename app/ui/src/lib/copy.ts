@@ -132,7 +132,7 @@ export const phaseCopy = {
   waking: '正在喚醒印表機',
   connecting: '正在連線',
   rendering: '正在準備頁面',
-  sending: '正在傳送到印表機',
+  sending: '正在列印',
   scanning: '正在掃描',
   processing: '正在整理影像',
   done: '完成',
@@ -157,8 +157,8 @@ const phaseWaits = {
     [15, '頁面很複雜，還在進行。印表機已經準備好了'],
   ],
   sending: [
-    [9, '印表機會邊收邊印，請先不要關機'],
-    [40, '圖片多的頁面資料量大，傳送會久一點'],
+    [12, '印表機正在印，請先不要關機'],
+    [40, '圖片多的頁面會印得久一點'],
   ],
   scanning: [
     [7, '光棒正在慢慢走過原稿，請不要掀開上蓋'],
@@ -199,7 +199,7 @@ export function stepsOf(job: JobUpdate): { count: number; at: number } {
 /** Second line of the status strip: page facts, or the reason for the wait, or the phase. */
 export function jobLine(job: JobUpdate, seconds: number): string {
   const phase =
-    job.phase === 'done' && job.kind !== 'scan' && job.kind !== 'setup' ? '已全部送到印表機' : phaseCopy[job.phase];
+    job.phase === 'done' && job.kind !== 'scan' && job.kind !== 'setup' ? '印好了' : phaseCopy[job.phase];
   if (job.phase === 'failed' && job.error) return errorCopy[job.error.code].title;
   if (job.phase === 'done' && job.kind === 'scan') return '掃描完成';
   if (job.phase === 'done' && job.kind === 'setup') return '安裝完成';
@@ -434,9 +434,16 @@ export const sidesCopy = {
   short: { title: '短邊翻', hint: '像月曆往上翻，橫式簡報用這個' },
 } satisfies Record<Sides, Said>;
 
-/** Two-sided copying: what each step does, and what the user does before it. */
+/** Two-sided copying: both sides are scanned first, then both are printed. */
 export const copyStepCopy = {
   front: { doing: '掃第一面', before: '', go: '' },
-  back: { doing: '掃第二面並列印', before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面' },
-  finish: { doing: '印另一面', before: '把紙放回去，印另一面', go: '放好了，印另一面' },
+  back: { doing: '掃第二面', before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面' },
+  finish: { doing: '印另一面', before: '一面印好了，把紙放回去印另一面', go: '放好了，印另一面' },
 } satisfies Record<Exclude<CopySide, 'single'>, { doing: string; before: string; go: string }>;
+
+/** The second step scans and then prints. Four things happen, so four are told. */
+export function copyDoing(step: Exclude<CopySide, 'single'>, scanned: boolean): { text: string; nth: number } {
+  if (step === 'front') return { text: '掃第一面', nth: 1 };
+  if (step === 'finish') return { text: '印另一面', nth: 4 };
+  return scanned ? { text: '兩面都掃好了，先印一面', nth: 3 } : { text: '掃第二面', nth: 2 };
+}
