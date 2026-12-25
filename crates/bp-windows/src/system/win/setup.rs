@@ -5,6 +5,7 @@ use super::super::task::{self, Note, Report, Source, Task};
 use super::{capped, driver, elevate, internal, ipv4, repair, scanner, spooler};
 use bp_types::*;
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -100,7 +101,7 @@ async fn reconnect(queue: &Queue, target: &Target) -> Result<()> {
 }
 
 async fn open_wifi_settings() -> Result<()> {
-    let open = || elevate::shell_execute(std::path::Path::new("ms-settings:network-wifi"), None).map(drop);
+    let open = || elevate::shell_execute(Path::new("ms-settings:network-wifi"), None).map(drop);
     capped(Duration::from_secs(10), open).await
 }
 
@@ -151,11 +152,39 @@ fn explain(e: &AppError) -> Option<&'static str> {
     match e.code {
         ErrorCode::NeedsAdmin => Some("沒有取得系統管理員權限"),
         ErrorCode::CorruptFile => Some("檔案不完整，或沒有 Brother 的數位簽章"),
-        ErrorCode::UnsupportedFile => Some("請選擇資料夾、.inf、.zip 或 Brother 的 .exe"),
+        ErrorCode::UnsupportedFile => Some("請選擇資料夾、.inf、.zip、.cab 或 Brother 的 .exe"),
         ErrorCode::FileAccess => Some("讀不到這個檔案"),
         ErrorCode::NotSupportedHere => Some("Brother 沒有提供 ARM 版 Windows 的驅動程式"),
         ErrorCode::Timeout => Some("Windows 列印服務沒有回應"),
         _ => None,
+    }
+}
+
+/// The name of what the user chose, short enough for one line.
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    if name.chars().count() <= 40 {
+        name.into_owned()
+    } else {
+        name.chars().take(39).chain(['…']).collect()
+    }
+}
+
+/// "Your file is not it" and "there is nothing here" call for different next steps.
+fn nothing_found(chosen: Option<&Path>) -> String {
+    match chosen {
+        Some(path) => format!("「{}」裡沒有這台印表機的驅動程式", file_name(path)),
+        None => "Windows 和下載資料夾裡都沒有找到".into(),
+    }
+}
+
+fn found_text(driver: &driver::Driver, chosen: Option<&Path>) -> String {
+    const LATER: &str = "之後可再安裝功能較完整的 Brother 驅動程式";
+    match (&driver.source, chosen) {
+        _ if !driver.is_class_driver() => driver.name.clone(),
+        (Source::Package(_), _) => format!("使用 Microsoft 提供的 Brother 通用驅動程式；{LATER}"),
+        (_, Some(path)) => format!("「{}」裡沒有驅動程式，先用 Windows 內建的；{LATER}", file_name(path)),
+        (_, None) => format!("使用 Windows 內建的 Brother 驅動程式；{LATER}"),
     }
 }
 
@@ -181,7 +210,8 @@ pub async fn run_setup(req: &SetupRequest, out: mpsc::Sender<SetupStep>, ctx: &J
         Ok(driver) => driver,
         // Not a failure: the caller sends the user to Brother's page and calls again.
         Err(e) if e.code == ErrorCode::DriverMissing && super::arch() != super::super::inf::Arch::Arm64 => {
-            steps.send(SetupStepId::FindDriver, Warn, None).await;
+            let detail = nothing_found(req.driver_path.as_deref());
+            steps.send(SetupStepId::FindDriver, Warn, Some(&detail)).await;
             return Err(e);
         }
         Err(mut e) => {
@@ -193,10 +223,12 @@ pub async fn run_setup(req: &SetupRequest, out: mpsc::Sender<SetupStep>, ctx: &J
             return Err(e);
         }
     };
-    steps.send(SetupStepId::FindDriver, Pass, Some(&driver.name)).await;
+    let found = found_text(&driver, req.driver_path.as_deref());
+    steps.send(SetupStepId::FindDriver, Pass, Some(&found)).await;
 
-    let (model, ip) = (target.model.clone(), target.ip);
-    let ready = driver.source == Source::Installed && capped(CALL, move || repair::is_set_up(&model, ip)).await.unwrap_or(false);
+    let (model, ip, name) = (target.model.clone(), target.ip, driver.name.clone());
+    let look = move || repair::is_set_up(&model, ip, &name);
+    let ready = driver.source == Source::Installed && capped(CALL, look).await.unwrap_or(false);
     if ready {
         for id in SYSTEM_STEPS {
             steps.send(id, Pass, Some("原本就有")).await;
@@ -286,4 +318,23 @@ async fn verify(queue: Result<Queue>, ip: Ipv4Addr) -> Result<((), CheckOutcome,
         Ok(Ok(_)) => ((), CheckOutcome::Pass, Some(queue.name)),
         _ => ((), CheckOutcome::Warn, Some("已經裝好；印表機現在沒有回應，可能在睡眠".into())),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_user_learns_which_driver_and_why() {
+        let driver = |name: &str, rank, source| driver::Driver::new(rank, name.into(), source);
+        let class = |source| driver("Brother Laser Type1 Class Driver", super::super::super::model::CLASS_DRIVER, source);
+        let chosen = Some(Path::new("C:\\x\\DCP-1610W-inst.zip"));
+        let own = driver("Brother DCP-1610W series", 0, Source::Installed);
+        assert_eq!(found_text(&own, chosen), "Brother DCP-1610W series");
+        assert!(found_text(&class(Source::Installed), None).starts_with("使用 Windows 內建的"));
+        assert!(found_text(&class(Source::Store("oem1.inf".into())), chosen).starts_with("「DCP-1610W-inst.zip」裡沒有"));
+        assert!(found_text(&class(Source::Package("C:\\x\\a.inf".into())), chosen).starts_with("使用 Microsoft"));
+        assert_ne!(nothing_found(chosen), nothing_found(None));
+        assert!(nothing_found(Some(Path::new(&"長".repeat(200)))).chars().count() < 70);
+    }
 }

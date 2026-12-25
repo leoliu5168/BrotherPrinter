@@ -5,6 +5,10 @@ pub const DEFAULT_MODEL: &str = "DCP-1610W";
 /// The Standard TCP/IP port's RAW port, the only one the machine prints on.
 pub const RAW_PORT: u16 = 9100;
 
+/// The rank of Windows' own driver for a whole class of machines: it prints, but any driver that
+/// names the model knows more about it (toner saving, sleep, 1200 dpi modes).
+pub const CLASS_DRIVER: u8 = 9;
+
 /// A Brother model number such as `DCP-1610W`: prefix, dash, letters and digits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model(String);
@@ -40,8 +44,23 @@ impl Model {
         format!("{}00", &base[..base.len() - 2])
     }
 
+    /// The driver Microsoft distributes for all machines with the device id "CID:Brother Laser
+    /// Type1". It speaks the same raster language as we do: ESC*b1030M and XL2HB blocks.
+    ///
+    /// Machines report that id themselves; brlaser's list of real devices (brlaser.drv.in) has it
+    /// for "DCP-1510 series" and "DCP-1600 series", both with CMD:PJL,XL2HB. Not for the HL-1110
+    /// and HL-1200 series, which look alike but say "Type3", so nothing is assumed about others.
+    fn class_driver(&self) -> Option<&'static str> {
+        let digits = self.without_suffix().strip_prefix("DCP-")?;
+        let known = digits.len() == 4 && (digits.starts_with("15") || digits.starts_with("16"));
+        known.then_some("Brother Laser Type1 Class Driver")
+    }
+
     /// How well a driver called `name` fits: 0 is best, None is another machine's driver.
     pub fn rank(&self, name: &str) -> Option<u8> {
+        if self.class_driver().is_some_and(|class| class.eq_ignore_ascii_case(name.trim())) {
+            return Some(CLASS_DRIVER);
+        }
         let words = words(name);
         if words.iter().any(|w| w.contains("FAX")) && !self.0.starts_with("FAX") {
             return None;
@@ -123,7 +142,17 @@ impl Queue {
     /// May this program change the queue? The elevated helper asks before touching anything.
     pub fn belongs_to(&self, model: &Model, ip: Option<Ipv4Addr>) -> bool {
         let here = ip.is_some() && self.link.address() == ip;
-        model.rank(&self.driver).is_some() || (here && words(&self.driver).iter().any(|w| w == "BROTHER"))
+        match model.rank(&self.driver) {
+            // The class driver may serve another Brother machine; it takes more to call it ours.
+            Some(CLASS_DRIVER) => here || is_our_port_name(&self.port) || model.rank(&self.name).is_some(),
+            Some(_) => true,
+            None => here && words(&self.driver).iter().any(|w| w == "BROTHER"),
+        }
+    }
+    /// Is `driver` made more closely for the machine than the one in use?
+    pub fn would_gain_from(&self, driver: &str, model: &Model) -> bool {
+        let rank = |name: &str| model.rank(name).unwrap_or(u8::MAX);
+        rank(driver) < rank(&self.driver)
     }
 }
 
@@ -290,6 +319,32 @@ mod tests {
         assert!(pick_reusable(&all[..1], &model(), IP).is_none());
         assert!(pick_queue(&all[4..5], &model(), Some(IP)).is_none());
         assert!(!all[5].belongs_to(&model(), None));
+    }
+
+    #[test]
+    fn the_class_driver_is_the_last_choice_and_only_for_known_machines() {
+        const CLASS: &str = "Brother Laser Type1 Class Driver";
+        let names = [CLASS, "Brother DCP-1600 series"].map(String::from);
+        assert_eq!(model().best(&names).unwrap().1, "Brother DCP-1600 series");
+        assert_eq!(model().best(&names[..1]).unwrap().0, CLASS_DRIVER);
+        assert_eq!(model().rank("Brother Laser Leg Type1 Class Driver"), None);
+        for (other, known) in
+            [("DCP-1510", true), ("DCP-1612W", true), ("HL-1210W", false), ("DCP-L2540DW", false), ("DCP-7055", false)]
+        {
+            assert_eq!(Model::parse(other).unwrap().rank(CLASS).is_some(), known, "{other}");
+        }
+
+        // On another address it may well be another Brother printer's queue.
+        let mut q = queue("Brother HL-L2300D", CLASS, tcp("192.168.1.99"));
+        assert!(!q.belongs_to(&model(), Some(IP)));
+        q.port = "SwiftPrint-0080927AF1C2".into();
+        assert!(q.belongs_to(&model(), Some(IP)));
+        assert!(queue("Brother DCP-1610W", CLASS, tcp("192.168.1.99")).belongs_to(&model(), Some(IP)));
+        assert!(queue("Office", CLASS, tcp("192.168.1.57")).belongs_to(&model(), Some(IP)));
+
+        assert!(q.would_gain_from("Brother DCP-1610W series", &model()) && !q.would_gain_from(CLASS, &model()));
+        assert!(!queue("q", "Brother DCP-1610W series", Link::Wsd).would_gain_from(CLASS, &model()));
+        assert!(queue("q", "HP LaserJet", Link::Wsd).would_gain_from(CLASS, &model()));
     }
 
     #[test]

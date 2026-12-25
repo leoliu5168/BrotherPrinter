@@ -1,5 +1,5 @@
 //! Finding a driver for the machine without admin rights: in Windows, in a folder or file the user
-//! chose, in the download folder.
+//! chose, in the download folder, and last Windows' own class driver.
 //!
 //! How a Brother .exe is opened, honestly:
 //! 1. The file is locked against changes and must carry a valid signature of Brother Industries.
@@ -11,11 +11,11 @@
 //!    if double-clicked, and we wait until the driver has arrived.
 //!
 //! Which of these applies to the current DCP-1610W package has not been seen on a real PC.
-use super::super::model::Model;
+use super::super::model::{Model, CLASS_DRIVER};
 use super::super::package::{
     self, has_extension, looks_like_package, search, unpack_driver, Archive, Found, Kind, Slice, Wanted, Zip,
 };
-use super::super::task::{is_local_inf, Source};
+use super::super::task::{is_local_inf, is_published_inf, Source};
 use super::{arch, capped, elevate, error, file_error, spooler, system_dir, trust, windows_build, windows_dir, TempDir, Wide};
 use bp_types::{AppError, CancellationToken, ErrorCode, Result};
 use std::fs::File;
@@ -35,13 +35,20 @@ use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLA
 pub struct Driver {
     pub name: String,
     pub source: Source,
+    /// See `Model::rank`.
+    rank: u8,
     /// The unpacked package; deleted when setup is over.
     _unpacked: Option<TempDir>,
 }
 
 impl Driver {
-    fn new(name: String, source: Source) -> Self {
-        Self { name, source, _unpacked: None }
+    pub fn new(rank: u8, name: String, source: Source) -> Self {
+        Self { name, source, rank, _unpacked: None }
+    }
+
+    /// Windows' own driver for the class of machines, not one made for the model.
+    pub fn is_class_driver(&self) -> bool {
+        self.rank == CLASS_DRIVER
     }
 }
 
@@ -56,10 +63,18 @@ fn wanted(model: &Model) -> Wanted<'_> {
 /// What the user should read while this takes long.
 pub type Say<'a> = &'a (dyn Fn(&str) + Sync);
 
+/// Looks in Windows, in what the user chose, in the download folder, and takes the first driver
+/// made for the model. Only without one Windows' class driver for these machines is good enough.
+///
+/// The class driver came with Windows until Windows 10 1803. Newer ones get it from Windows Update,
+/// and only for a device that Plug and Play has found; there is no documented way for a program to
+/// ask for it. So it is used when it is there: kept by an upgrade, installed for another Brother
+/// machine, or in the .cab from Microsoft's Update Catalog that the user chose.
 pub async fn find(model: &Model, chosen: Option<&Path>, cancel: &CancellationToken, say: Say<'_>) -> Result<Driver> {
-    if let Some(driver) = in_windows(model).await {
-        return Ok(driver);
-    }
+    let spare = match in_windows(model).await {
+        Some(driver) if !driver.is_class_driver() => return Ok(driver),
+        other => other,
+    };
     let (m, path) = (model.clone(), chosen.map(Path::to_path_buf));
     let searched = capped(Duration::from_secs(10 * 60), move || match &path {
         // What the user pointed at is taken seriously: its problems are reported.
@@ -70,44 +85,62 @@ pub async fn find(model: &Model, chosen: Option<&Path>, cancel: &CancellationTok
         found = searched => found?,
         _ = cancel.cancelled() => return Err(AppError::cancelled()),
     };
-    match (found, chosen) {
-        (Some(driver), _) => Ok(driver),
-        (None, Some(path)) if has_extension(path, "exe") => {
+    if let (None, Some(path)) = (&found, chosen) {
+        if has_extension(path, "exe") {
             say("已開啟 Brother 安裝程式，請依畫面完成");
-            with_brothers_installer(model, path, cancel).await
+            return match with_brothers_installer(model, path, cancel).await {
+                Err(e) if e.code == ErrorCode::DriverMissing => spare.ok_or(e),
+                other => other,
+            };
         }
-        _ => Err(missing(model)),
+    }
+    match (found, spare) {
+        // In Windows already beats a copy of the same.
+        (Some(found), Some(spare)) if found.is_class_driver() => Ok(spare),
+        (Some(driver), _) | (None, Some(driver)) => Ok(driver),
+        (None, None) => Err(missing(model)),
     }
 }
 
+/// The best driver the spooler or the driver store has. A tie goes to the spooler.
 async fn in_windows(model: &Model) -> Option<Driver> {
-    let m = model.clone();
-    let installed = capped(Duration::from_secs(5), move || installed(&m)).await;
     // A stopped spooler is not the end: the driver store can be read without it.
-    if let Ok(Some(name)) = installed {
-        return Some(Driver::new(name, Source::Installed));
+    let installed = in_spooler(model).await;
+    if installed.as_ref().is_some_and(|d| !d.is_class_driver()) {
+        return installed;
     }
     let m = model.clone();
-    capped(Duration::from_secs(10), move || Ok(in_store(&m))).await.ok().flatten()
+    let stored = capped(Duration::from_secs(20), move || Ok(in_store(&m))).await.ok().flatten();
+    installed.into_iter().chain(stored).min_by_key(|driver| driver.rank)
 }
 
-/// The best fitting driver the spooler has.
-pub fn installed(model: &Model) -> Result<Option<String>> {
+async fn in_spooler(model: &Model) -> Option<Driver> {
+    let m = model.clone();
+    let found = capped(Duration::from_secs(5), move || installed(&m)).await.ok().flatten();
+    found.map(|(rank, name)| Driver::new(rank, name, Source::Installed))
+}
+
+/// The best fitting driver the spooler has, with its rank.
+pub fn installed(model: &Model) -> Result<Option<(u8, String)>> {
     let names: Vec<String> = spooler::drivers(arch())?.into_iter().map(|d| d.name).collect();
-    Ok(model.best(&names).map(|(_, name)| name.clone()))
+    Ok(model.best(&names).map(|(rank, name)| (rank, name.clone())))
 }
 
-/// Third-party packages in the driver store are listed as `oem<number>.inf` in Windows' INF folder.
-fn in_store(model: &Model) -> Option<Driver> {
-    let entries = std::fs::read_dir(windows_dir().join("INF")).ok()?;
-    let names = entries.flatten().filter_map(|e| e.file_name().into_string().ok());
-    let published = names.map(|n| n.to_ascii_lowercase()).filter(|n| super::super::task::is_published_inf(n));
+/// Windows lists every package in its driver store in its INF folder: its own under their names,
+/// added ones as `oem<number>.inf`. The names say nothing reliable, so the files are read; most
+/// are out after one look for the maker's name.
+pub fn in_store(model: &Model) -> Option<Driver> {
+    let folder = windows_dir().join("INF");
+    let names = std::fs::read_dir(&folder).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok());
+    let published = names.map(|n| n.to_ascii_lowercase()).filter(|n| is_published_inf(n));
     let found = published.filter_map(|name| {
-        let found = package::read_inf(&windows_dir().join("INF").join(&name), wanted(model), false)?;
+        let path = folder.join(&name);
+        package::mentions(&std::fs::read(&path).ok()?, "Brother").then_some(())?;
+        let found = package::read_inf(&path, wanted(model), false)?;
         Some((found.rank, found.driver, name))
     });
-    let (_, driver, inf) = found.min()?;
-    Some(Driver::new(driver, Source::Store(inf)))
+    let (rank, driver, inf) = found.min()?;
+    Some(Driver::new(rank, driver, Source::Store(inf)))
 }
 
 // ------------------------------------------------------ folders and files ----
@@ -123,7 +156,7 @@ fn from_found(found: Found, mut unpacked: Option<TempDir>) -> Result<Driver> {
         unpacked = Some(temp);
     }
     let path = inf.to_str().ok_or_else(|| internal_path(&inf))?.to_string();
-    Ok(Driver { name: found.driver, source: Source::Package(path), _unpacked: unpacked })
+    Ok(Driver { name: found.driver, source: Source::Package(path), rank: found.rank, _unpacked: unpacked })
 }
 
 fn internal_path(path: &Path) -> AppError {
@@ -155,7 +188,7 @@ fn copy_folder(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
 }
 
 /// Ok(None): readable, but no driver for this machine in it.
-fn open_chosen(path: &Path, model: &Model) -> Result<Option<Driver>> {
+pub fn open_chosen(path: &Path, model: &Model) -> Result<Option<Driver>> {
     let info = std::fs::metadata(path).map_err(|e| file_error(path, &e))?;
     if info.is_dir() {
         return match search(path, 8, wanted(model), true) {
@@ -206,7 +239,7 @@ fn packages_in(folder: &Path, model: &Model) -> Vec<PathBuf> {
 
 // ---------------------------------------------------------------- packages ---
 
-/// Opens Brother's .exe or a .zip. Ok(None) when it holds no driver for us that we could get at.
+/// Opens Brother's .exe, a .zip or a .cab. Ok(None) when it holds no driver for us that we could get at.
 fn unpack(path: &Path, model: &Model) -> Result<Option<Driver>> {
     let mut file = trust::lock(path)?;
     let temp = TempDir::new()?;
@@ -215,11 +248,14 @@ fn unpack(path: &Path, model: &Model) -> Result<Option<Driver>> {
         let mut zip = Zip::open(&file)
             .ok_or_else(|| AppError::new(ErrorCode::CorruptFile, format!("{} is not a complete ZIP file", path.display())))?;
         unpack_archive(&mut zip, &temp.0, model)
+    } else if has_extension(path, "cab") {
+        // How Microsoft's Update Catalog hands out drivers. The same goes for the signature.
+        unpack_archive(&mut Cab(path), &temp.0, model)
     } else if has_extension(path, "exe") {
         trust::require_brother(path, &file)?;
         unpack_exe(&mut file, &temp.0, model)
     } else {
-        return Err(AppError::new(ErrorCode::UnsupportedFile, "expected a folder, .inf, .zip or Brother's .exe"));
+        return Err(AppError::new(ErrorCode::UnsupportedFile, "expected a folder, .inf, .zip, .cab or Brother's .exe"));
     };
     match found {
         Ok(Some(found)) => from_found(found, Some(temp)).map(Some),
@@ -372,13 +408,17 @@ async fn with_brothers_installer(model: &Model, path: &Path, cancel: &Cancellati
     })
     .await?;
     let mut closed: Option<Instant> = None;
-    let start = Instant::now();
+    let (start, mut turn) = (Instant::now(), 0);
     while start.elapsed() < Duration::from_secs(30 * 60) {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
             _ = cancel.cancelled() => return Err(AppError::cancelled()),
         }
-        if let Some(driver) = in_windows(model).await {
+        // Reading the driver store takes a moment, and most installers do not stop there.
+        turn += 1;
+        let arrived = if turn % 5 == 0 { in_windows(model).await } else { in_spooler(model).await };
+        // The class driver may have been there all along; it is not what the installer brings.
+        if let Some(driver) = arrived.filter(|d| !d.is_class_driver()) {
             return Ok(driver);
         }
         let running = process.as_ref().is_some_and(|p| unsafe { WaitForSingleObject(p.0, 0) }.0 != 0);

@@ -52,7 +52,8 @@ pub struct Setup {
 pub enum Source {
     /// The spooler already has the driver.
     Installed,
-    /// Already in Windows' driver store, published as `oem12.inf`.
+    /// Already in Windows' driver store, listed in its INF folder under this name: `oem12.inf` for
+    /// packages that were added, `prn....inf` for those that came with Windows.
     Store(String),
     /// An INF in an unpacked package on a local disk.
     Package(String),
@@ -116,10 +117,11 @@ impl Task {
     }
 }
 
-/// `oem12.inf`: how Windows names third-party INFs in its INF directory.
+/// A plain file name in Windows' INF folder, which only administrators can write to.
 pub fn is_published_inf(name: &str) -> bool {
-    let number = name.strip_prefix("oem").and_then(|n| n.strip_suffix(".inf"));
-    number.is_some_and(|n| (1..=5).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    let stem = name.strip_suffix(".inf").unwrap_or_default().as_bytes();
+    let ok = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-');
+    (1..=60).contains(&stem.len()) && stem.iter().all(ok)
 }
 
 /// `C:\folder\name.inf`: absolute, on a drive letter, no `..`, no stream, no device, no network path.
@@ -311,6 +313,7 @@ mod tests {
             Task::Reconnect { queue, model, ip: IP, port: "SwiftPrint-192.168.1.57".into() },
             setup(Source::Installed),
             setup(Source::Store("oem12.inf".into())),
+            setup(Source::Store("prnbr_cl-1.inf".into())),
             setup(Source::Package("C:\\Users\\小明 & co\\下載\\DCP 1610W\\32_64\\BRPRM14A.INF".into())),
         ];
         for task in tasks {
@@ -364,8 +367,10 @@ mod tests {
             (9, "package"),
             (9, "download"),
             (10, "oem12.inf~0020x"),
-            (10, "ntprint.inf"),
-            (10, "oem.inf"),
+            (10, "~002e~002e~005coem1.inf"),
+            (10, "OEM1.INF"),
+            (10, "oem1.exe"),
+            (10, ".inf"),
             (10, "C~003a~005cx~005coem1.inf"),
         ] {
             assert_eq!(with(i, value), None, "argument {i} = {value}");

@@ -1,7 +1,7 @@
 //! Everything that changes Windows for all users. Runs in the elevated copy of the app (or in the
 //! app itself when that already has admin rights) and trusts nothing it is told: a queue is only
 //! touched if it is our printer's, a driver only installed if its INF names our machine.
-use super::super::model::{self, free_name, names_other_address, pick_reusable, Link, Model, Queue};
+use super::super::model::{free_name, names_other_address, pick_reusable, Link, Model, Queue};
 use super::super::package::{read_inf, Found, Wanted};
 use super::super::task::{Note, Report, Setup, Source, Task};
 use super::elevate::Security;
@@ -122,10 +122,10 @@ pub fn reconnect(queue: &Queue, model: &Model, ip: Ipv4Addr, new_port: &str) -> 
         if keep {
             insist(CALL, move || spooler::set_tcp_port(&port, ip))?;
         } else {
-            let (name, driver, port) = (queue.name.clone(), queue.driver.clone(), new_port.to_string());
+            let (name, port) = (queue.name.clone(), new_port.to_string());
             insist(CALL, move || {
                 spooler::set_tcp_port(&port, ip)?;
-                spooler::rewire(&name, &port, &driver)
+                spooler::rewire(&name, &port, None)
             })?;
         }
     }
@@ -184,10 +184,11 @@ fn set_up(setup: &Setup, tell: Tell) -> Result<()> {
     })?;
     step(SetupStepId::AddPrinter, tell, || match &existing {
         Some(queue) => {
-            // Somebody else's driver on our address: this one is made for the machine.
-            if setup.model.rank(&queue.driver).is_none() {
-                let (name, port, driver) = (queue.name.clone(), port.clone(), driver.name.clone());
-                insist(CALL, move || spooler::rewire(&name, &port, &driver))?;
+            // From the class driver, or somebody else's driver on our address, to a better one.
+            if queue.would_gain_from(&driver.name, &setup.model) {
+                let (name, port, driver) = (queue.name.clone(), port.clone(), driver.clone());
+                insist(LOADING, move || spooler::rewire(&name, &port, Some(&driver)))?;
+                use_a4(&queue.name);
             }
             let queue = queue.clone();
             insist(CALL, move || spooler::resume(&queue))?;
@@ -195,13 +196,31 @@ fn set_up(setup: &Setup, tell: Tell) -> Result<()> {
         }
         None => {
             let (wanted, port, driver) = (setup.name.clone(), port.clone(), driver.clone());
-            // The first queue of a new driver loads it, which takes its time on a slow disk.
-            insist(Duration::from_secs(60), move || {
-                spooler::add_queue(&free_name(&wanted, &spooler::queues()?), &port, &driver)
+            let name = insist(LOADING, move || {
+                let queues = spooler::queues()?;
+                // From the first try, if the spooler was slow and has been asked twice.
+                if let Some(queue) = queues.iter().find(|q| q.port == port && q.driver == driver.name) {
+                    return Ok(queue.name.clone());
+                }
+                let name = free_name(&wanted, &queues);
+                spooler::add_queue(&name, &port, &driver).map(|()| name)
             })?;
+            use_a4(&name);
             Ok(((), Note::None))
         }
     })
+}
+
+/// The first queue of a driver loads it, which takes its time on a slow disk.
+const LOADING: Duration = Duration::from_secs(60);
+
+/// Only for a new driver on a queue: a paper the user chose later stays. A driver that does not
+/// want it is no reason to fail: every program lets the user choose the paper.
+pub fn use_a4(queue: &str) {
+    let name = queue.to_string();
+    if let Err(e) = within(LOADING, move || spooler::prefer_a4(&name)) {
+        tracing::warn!("the default paper stays as it is: {e}");
+    }
 }
 
 fn step<T>(id: SetupStepId, tell: Tell, work: impl FnOnce() -> Result<(T, Note)>) -> Result<T> {
@@ -221,7 +240,7 @@ fn step<T>(id: SetupStepId, tell: Tell, work: impl FnOnce() -> Result<(T, Note)>
 /// How long Windows may take, including its own question whether to trust the driver's publisher.
 const DRIVER: Duration = Duration::from_secs(5 * 60);
 
-fn install_driver(setup: &Setup) -> Result<(DriverInfo, Note)> {
+pub fn install_driver(setup: &Setup) -> Result<(DriverInfo, Note)> {
     let installed = || -> Result<Option<DriverInfo>> {
         let drivers = insist(CALL, || spooler::drivers(arch()))?;
         Ok(drivers.into_iter().find(|d| d.name == setup.driver))
@@ -235,8 +254,13 @@ fn install_driver(setup: &Setup) -> Result<(DriverInfo, Note)> {
         Source::Store(published) => {
             let inf = windows_dir().join("INF").join(published);
             check_inf(&inf, setup)?;
-            let stored = driver_store_path(&inf)?;
-            within(DRIVER, move || spooler::install_driver(Some(&stored), &name, arch()))?;
+            let stored = driver_store_path(&inf);
+            let added = published.starts_with("oem");
+            within(DRIVER, move || match stored.and_then(|inf| spooler::install_driver(Some(&inf), &name, arch())) {
+                // For what comes with Windows, Windows also finds the package by the driver's name.
+                Err(e) if !added => spooler::install_driver(None, &name, arch()).map_err(|_| e),
+                other => other,
+            })?;
         }
         Source::Package(inf) => {
             // Work on a copy that only administrators can change. What is checked is what is used.
@@ -327,10 +351,10 @@ fn copy_tree(from: &Path, to: &Path, depth: u32, room: &mut Room) -> std::io::Re
 }
 
 /// Is there anything for `set_up` to do? Used without admin rights, to avoid a pointless question.
-pub fn is_set_up(model: &Model, ip: Ipv4Addr) -> Result<bool> {
+pub fn is_set_up(model: &Model, ip: Ipv4Addr, driver: &str) -> Result<bool> {
     let queues = spooler::queues()?;
-    let queue = model::pick_reusable(&queues, model, ip);
-    Ok(queue.is_some_and(|q| q.is_wired_to(ip) && q.accepts_jobs() && model.rank(&q.driver).is_some()))
+    let queue = pick_reusable(&queues, model, ip);
+    Ok(queue.is_some_and(|q| q.is_wired_to(ip) && q.accepts_jobs() && !q.would_gain_from(driver, model)))
 }
 
 #[cfg(test)]

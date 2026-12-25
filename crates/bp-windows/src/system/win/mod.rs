@@ -15,6 +15,8 @@ mod trust;
 
 #[cfg(test)]
 mod ci;
+#[cfg(test)]
+mod ci_print;
 
 pub use checks::system_checks;
 pub use downloads::watch_downloads;

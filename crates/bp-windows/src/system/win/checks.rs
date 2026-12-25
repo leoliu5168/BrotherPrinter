@@ -79,7 +79,7 @@ fn with_spooler<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
 
 async fn driver_check(model: Model, ip: Option<Ipv4Addr>) -> Verdict {
     let look = move || {
-        if let Some(name) = driver::installed(&model)? {
+        if let Some((_, name)) = driver::installed(&model)? {
             return Ok(Some(name));
         }
         // Brother's family drivers print fine too when a queue already uses one for this machine.

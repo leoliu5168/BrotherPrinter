@@ -227,6 +227,24 @@ impl<R: Read + Seek> Archive for Zip<R> {
 
 // ----------------------------------------------------------------- search ----
 
+/// Does a text file contain this ASCII word, in a one or two byte encoding? A quick look before
+/// reading hundreds of INFs properly.
+pub fn mentions(bytes: &[u8], word: &str) -> bool {
+    let wide: Vec<u8> = word.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let contains = |needle: &[u8]| {
+        let first = needle[0];
+        let mut rest = bytes;
+        while let Some(at) = rest.iter().position(|b| *b == first) {
+            if rest[at..].starts_with(needle) {
+                return true;
+            }
+            rest = &rest[at + 1..];
+        }
+        false
+    };
+    contains(word.as_bytes()) || contains(&wide)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Wanted<'a> {
     pub model: &'a Model,
@@ -437,6 +455,37 @@ pub mod tests {
         assert!(dir.join("driver/install/driver/32_64/amd64/brprm14a.dl_").is_file());
         assert!(!dir.join("driver/install/Setup.exe").exists() && !dir.parent().unwrap().join("evil.inf").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_models_own_driver_wins_over_the_class_driver() {
+        // Shaped like the class driver's INF: many ids, few names.
+        const CLASS: &str = "[Version]\nClass=Printer\nCatalogFile=CLASS.CAT\nClassVer=4.0\n\
+            [Manufacturer]\n%Brother%=MFC_PRN,NTamd64\n\
+            [MFC_PRN.NTamd64]\n\
+            \"Brother Laser Type1 Class Driver\"\t= BRIBMF01,{1814D4B4-DC78-42e9-8CB0-C77D7DE8FC65}\n\
+            \"Brother Laser Type1 Class Driver\"\t= BRIBMF01,1284_CID_BROTHER_LASER_TYPE1\n\
+            \"Brother Laser Leg Type1 Class Driver\"\t= BRIBMF02,BROTHERHL-5340D_SERI4CBA\n\
+            [Strings]\nBrother=\"Brother\"\n";
+        let dir = temp("class");
+        let m = model();
+        for (name, body) in [("a.inf", CLASS), ("CLASS.CAT", "x"), ("BRPRM14A.CAT", "x")] {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        let class = search(&dir, 0, wanted(&m), true).unwrap();
+        assert_eq!((class.driver.as_str(), class.rank), ("Brother Laser Type1 Class Driver", super::super::model::CLASS_DRIVER));
+        std::fs::write(dir.join("b.inf"), SAMPLE).unwrap();
+        assert_eq!(search(&dir, 0, wanted(&m), true).unwrap().driver, "Brother DCP-1610W series");
+        let other = Model::parse("HL-L2300D").unwrap();
+        assert_eq!(search(&dir, 0, wanted(&other), true), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_quick_look_finds_the_maker_in_both_encodings() {
+        let wide: Vec<u8> = SAMPLE.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(mentions(SAMPLE.as_bytes(), "Brother") && mentions(&wide, "Brother"));
+        assert!(!mentions(b"BBrothe Brothe", "Brother") && !mentions(b"", "Brother"));
     }
 
     #[test]

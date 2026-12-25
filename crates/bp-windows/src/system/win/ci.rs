@@ -18,17 +18,17 @@ use tokio::sync::mpsc;
 
 /// Comes with every Windows and prints nothing anywhere.
 const DRIVER: &str = "Generic / Text Only";
-const PORT: &str = "SwiftPrint-CITEST";
+pub const PORT: &str = "SwiftPrint-CITEST";
 const NEW_PORT: &str = "SwiftPrint-CITEST2";
 /// Addresses reserved for documentation: no machine ever answers there.
 const OLD: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
-const NEW: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 20);
+pub const NEW: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 20);
 
 /// Deletes what a test made, also when it fails half-way.
-struct Cleanup(&'static str);
+pub struct Cleanup(&'static str);
 
 impl Cleanup {
-    fn start(queue: &'static str) -> Self {
+    pub fn start(queue: &'static str) -> Self {
         let on = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);
         assert!(
             on("GITHUB_ACTIONS", "true") && on("SWIFTPRINT_SYSTEM_TESTS", "change-this-machine"),
@@ -54,11 +54,11 @@ impl Drop for Cleanup {
     }
 }
 
-fn model() -> Model {
+pub fn model() -> Model {
     Model::of_printer(DEFAULT_MODEL)
 }
 
-fn text_driver() -> spooler::DriverInfo {
+pub fn text_driver() -> spooler::DriverInfo {
     let find = || spooler::drivers(arch()).unwrap().into_iter().find(|d| d.name == DRIVER);
     find().unwrap_or_else(|| {
         spooler::install_driver(None, DRIVER, arch()).expect("install the text driver that comes with Windows");
@@ -66,7 +66,7 @@ fn text_driver() -> spooler::DriverInfo {
     })
 }
 
-fn get(queue: &str) -> Queue {
+pub fn get(queue: &str) -> Queue {
     spooler::queue(queue).unwrap().expect("queue exists")
 }
 
@@ -149,7 +149,7 @@ fn system_port_queue_repair_and_jobs() {
 
     // A port called after another address is replaced instead of changed.
     spooler::set_tcp_port("IP_192.0.2.10", OLD).unwrap();
-    spooler::rewire(QUEUE, "IP_192.0.2.10", DRIVER).unwrap();
+    spooler::rewire(QUEUE, "IP_192.0.2.10", None).unwrap();
     repair::reconnect(&get(QUEUE), &model(), NEW, NEW_PORT).unwrap();
     assert_eq!((get(QUEUE).port.as_str(), get(QUEUE).link), (NEW_PORT, tcp(NEW)));
 }

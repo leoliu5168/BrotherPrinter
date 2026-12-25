@@ -149,10 +149,23 @@ jobs:
           Get-Service Spooler | Format-List Name, Status, StartType
           Get-PrinterDriver | Format-Table Name, MajorVersion, Manufacturer
           Get-Printer | Format-Table Name, DriverName, PortName
+      # These change the printers of the machine they run on and refuse to start without the variable.
       - name: Printer port and queue tests
         if: ${{ !cancelled() }}
-        env: *fast-link
-        run: cargo test --locked --release -p bp-windows -- --ignored --test-threads=1
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          SWIFTPRINT_SYSTEM_TESTS: change-this-machine
+          SWIFTPRINT_CAPTURE_DIR: ${{ runner.temp }}/print-jobs
+        run: cargo test --locked --release -p bp-windows -- --ignored --test-threads=1 --show-output
+      # What Brother's own driver sends, if this Windows has it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: print-jobs
+          path: ${{ runner.temp }}/print-jobs
+          if-no-files-found: ignore
+          retention-days: 5
 
       - name: Build the simulated printer
         if: ${{ !cancelled() }}
