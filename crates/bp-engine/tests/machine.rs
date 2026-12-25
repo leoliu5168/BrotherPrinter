@@ -1,0 +1,340 @@
+//! The whole engine against the simulated printer: what the app does, minus the window.
+use bp_engine::{Engine, EngineConfig, Event};
+use bp_net::Ports;
+use bp_types::*;
+use printer_sim::{Condition, Options, ScanFault, Sim};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+struct App {
+    sim: Sim,
+    engine: Engine,
+    events: UnboundedReceiver<Event>,
+    dir: PathBuf,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn app(name: &str, options: Options) -> App {
+    let sim = Sim::start(options).await;
+    let dir = std::env::temp_dir().join(format!("bp-app-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ports = Ports { snmp: sim.snmp, raw: sim.raw, scan: sim.scan, http: sim.http };
+    let (engine, events) = Engine::new(EngineConfig { cache_dir: dir.join("cache"), config_dir: dir.join("config"), ports });
+    let printer = engine.probe_printer(sim.ip).await.unwrap();
+    engine.select_printer(printer).unwrap();
+    App { sim, engine, events, dir }
+}
+
+impl App {
+    async fn next<T>(&mut self, limit: Duration, mut pick: impl FnMut(Event) -> Option<T>) -> T {
+        let wait = async {
+            loop {
+                if let Some(v) = pick(self.events.recv().await.expect("engine gone")) {
+                    return v;
+                }
+            }
+        };
+        tokio::time::timeout(limit, wait).await.expect("no such event in time")
+    }
+    async fn status(&mut self, want: DeviceState) {
+        self.next(Duration::from_secs(5), |e| matches!(e, Event::Status(s) if s.state == want).then_some(())).await
+    }
+    async fn finish(&mut self, job: &str) -> (JobUpdate, Vec<JobPhase>) {
+        let mut phases = Vec::new();
+        let last = self
+            .next(Duration::from_secs(40), |e| match e {
+                Event::Job(u) if u.id == job => {
+                    if phases.last() != Some(&u.phase) {
+                        phases.push(u.phase);
+                    }
+                    u.phase.is_final().then_some(u)
+                }
+                _ => None,
+            })
+            .await;
+        (last, phases)
+    }
+    fn image(&self) -> PathBuf {
+        let path = self.dir.join("相片.jpg");
+        let px: Vec<u8> = (0..600 * 800).map(|i| (i % 600 / 3) as u8).collect();
+        jpeg_encoder::Encoder::new_file(&path, 85).unwrap().encode(&px, 600, 800, jpeg_encoder::ColorType::Luma).unwrap();
+        path
+    }
+    fn print_request(&self) -> PrintRequest {
+        PrintRequest { path: self.image(), title: "相片".into(), options: print_options() }
+    }
+}
+
+fn print_options() -> PrintOptions {
+    PrintOptions { paper: PaperSize::A4, quality: PrintQuality::Normal, copies: 1, fit: FitMode::Fit, pages: vec![], darkness: 0 }
+}
+
+fn scan_request() -> ScanRequest {
+    ScanRequest { dpi: 100, color: ScanColor::Color, paper: PaperSize::A4, brightness: 50, contrast: 50, route: ScanRoute::Auto }
+}
+
+/// Print data only, without the empty wake-up jobs.
+fn printed(sim: &Sim) -> Vec<Vec<u8>> {
+    sim.jobs().into_iter().filter(|j| j.windows(7).any(|w| w == b"\x1b*b1030")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn load_preview_print() {
+    let mut app = app("print", Options::default()).await;
+    let info = app.engine.document_info(&app.image(), None).await.unwrap();
+    assert_eq!((info.pages, info.kind, info.title.as_str()), (1, DocumentKind::Image, "相片.jpg"));
+    let png = app.engine.document_preview(&info.path, 1, 300).await.unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+
+    let at = Instant::now();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    assert!(at.elapsed() < Duration::from_millis(50));
+    let (last, _) = app.finish(&id).await;
+    assert_eq!((last.phase, last.error.map(|e| e.detail)), (JobPhase::Done, None));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(printed(&app.sim).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_converted_copy_that_was_cleaned_away_is_made_again() {
+    let app = app("cleaned", Options::default()).await;
+    let path = app.dir.join("筆記.txt");
+    std::fs::write(&path, "內容").unwrap();
+    let info = app.engine.document_info(&path, None).await.unwrap();
+    // Android empties the cache folder of an app in the background when space runs out.
+    std::fs::remove_file(&info.path).unwrap();
+    let again = app.engine.document_info(&path, None).await.unwrap();
+    assert_eq!(again.pages, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sleeping_printer_wakes_up_first() {
+    let mut app = app("sleep", Options { condition: Condition::DeepSleep, ..Options::default() }).await;
+    app.status(DeviceState::Sleeping).await;
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    let (last, phases) = app.finish(&id).await;
+    assert_eq!(last.phase, JobPhase::Done);
+    assert!(phases.contains(&JobPhase::Waking), "{phases:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trouble_during_a_job_is_seen_at_once() {
+    let mut app = app("trouble", Options::default()).await;
+    app.status(DeviceState::Ready).await;
+    // Let the poller settle into its long pause.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    app.sim.set(|o| o.condition = Condition::NoPaper);
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    let at = Instant::now();
+    app.next(Duration::from_secs(30), |e| matches!(e, Event::Status(s) if s.state == DeviceState::Attention).then_some(())).await;
+    assert!(at.elapsed() < Duration::from_secs(4), "told after {:?}", at.elapsed());
+    app.engine.cancel_job(&id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_a_document_wakes_the_printer_in_the_background() {
+    let mut app = app("prewake", Options { condition: Condition::DeepSleep, ..Options::default() }).await;
+    app.status(DeviceState::Sleeping).await;
+    app.engine.document_info(&app.image(), None).await.unwrap();
+    app.status(DeviceState::Ready).await;
+    assert!(printed(&app.sim).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scan_arrange_export_print() {
+    let mut app = app("scan", Options { scan_time: Duration::from_millis(50), ..Options::default() }).await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let id = app.engine.start_scan(scan_request()).unwrap();
+        let (last, phases) = app.finish(&id).await;
+        assert_eq!((last.phase, last.scanned.len()), (JobPhase::Done, 1), "{:?}", last.error);
+        assert!(phases.contains(&JobPhase::Scanning));
+        ids.push(last.scanned[0].id.clone());
+    }
+    let before = app.engine.page_image(&ids[0], 200).await.unwrap();
+    let turned = app.engine.rotate_page(&ids[0]).await.unwrap();
+    assert!(turned.width > turned.height);
+    assert_ne!(app.engine.page_image(&ids[0], 200).await.unwrap(), before);
+
+    let pdf = app.dir.join("掃描.pdf");
+    assert_eq!(app.engine.export_scan(&ids, ExportFormat::Pdf, &pdf).await.unwrap(), pdf);
+    let info = app.engine.document_info(&pdf, None).await.unwrap();
+    assert_eq!((info.pages, info.kind), (2, DocumentKind::Pdf));
+
+    let id = app.engine.print_scanned(ids.clone(), print_options()).unwrap();
+    assert_eq!(app.finish(&id).await.0.phase, JobPhase::Done);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let pages = printed(&app.sim)[0].windows(8).filter(|w| *w == b"\x1b*b1030m").count();
+    assert_eq!(pages, 2);
+
+    app.engine.delete_page(&ids[0]).unwrap();
+    assert!(app.engine.page_image(&ids[0], 100).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_quick_turns_are_half_a_turn() {
+    let mut app = app("turns", Options { scan_time: Duration::from_millis(20), ..Options::default() }).await;
+    let id = app.engine.start_scan(scan_request()).unwrap();
+    let page = app.finish(&id).await.0.scanned.remove(0);
+    let upright = app.engine.page_image(&page.id, 120).await.unwrap();
+    for round in 0..20 {
+        // Twice a double click: a full turn.
+        for _ in 0..2 {
+            let (a, b) = tokio::join!(
+                tokio::spawn({
+                    let (e, id) = (app.engine.clone(), page.id.clone());
+                    async move { e.rotate_page(&id).await }
+                }),
+                tokio::spawn({
+                    let (e, id) = (app.engine.clone(), page.id.clone());
+                    async move { e.rotate_page(&id).await }
+                })
+            );
+            a.unwrap().unwrap();
+            b.unwrap().unwrap();
+        }
+        assert!(app.engine.page_image(&page.id, 120).await.unwrap() == upright, "round {round}: a turn was lost");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copying() {
+    let mut app = app("copy", Options { scan_time: Duration::from_millis(50), ..Options::default() }).await;
+    let request = CopyRequest { copies: 3, paper: PaperSize::A4, quality: PrintQuality::Normal, darkness: 0, zoom_percent: 100 };
+    let id = app.engine.start_copy(request).unwrap();
+    let (last, phases) = app.finish(&id).await;
+    assert_eq!(last.phase, JobPhase::Done, "{:?}", last.error);
+    assert!(phases.contains(&JobPhase::Scanning) && phases.contains(&JobPhase::Sending), "{phases:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let jobs = printed(&app.sim);
+    assert!(jobs[0].windows(5).any(|w| w == b"\x1b&l3X"));
+    // The scan is not kept.
+    let left = std::fs::read_dir(app.dir.join("cache/scans")).unwrap().count();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_scanner_says_so() {
+    let mut app = app("busy", Options { scan_fault: ScanFault::Busy, ..Options::default() }).await;
+    let id = app.engine.start_scan(scan_request()).unwrap();
+    let (last, _) = app.finish(&id).await;
+    assert_eq!((last.phase, last.error.unwrap().code), (JobPhase::Failed, ErrorCode::Busy));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_printer_that_takes_no_connection_is_busy_not_off() {
+    let mut app = app("refusing", Options::default()).await;
+    // Somebody else's job holds the only print connection; everything else answers.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let ports = Ports { snmp: app.sim.snmp, raw: free, scan: app.sim.scan, http: app.sim.http };
+    let config = EngineConfig { cache_dir: app.dir.join("cache2"), config_dir: app.dir.join("config"), ports };
+    (app.engine, app.events) = Engine::new(config);
+    app.engine.set_visible(false);
+    app.engine.select_printer(app.engine.settings().printer.unwrap()).unwrap();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    assert_eq!(app.finish(&id).await.0.error.unwrap().code, ErrorCode::Busy);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_printer_with_a_new_address_is_followed() {
+    let mut app = app("moved", Options::default()).await;
+    // Pretend that it was saved under an address where nothing answers now.
+    let mut stale = app.engine.settings().printer.unwrap();
+    stale.ip = [127, 0, 0, 77].into();
+    app.engine.select_printer(stale).unwrap();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    let (last, _) = app.finish(&id).await;
+    assert_eq!(last.phase, JobPhase::Done, "{:?}", last.error);
+    assert_eq!(app.engine.settings().printer.unwrap().ip, app.sim.ip);
+}
+
+/// Needs an address that swallows everything, as a home network does with one that is not in use:
+/// iptables -A INPUT -d 127.0.0.88 -j DROP; SILENT_IP=127.0.0.88 cargo test silent
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_address_is_found_while_the_old_one_is_silent() {
+    let Some(silent) = std::env::var("SILENT_IP").ok().and_then(|v| v.parse().ok()) else { return };
+    let mut app = app("silent", Options::default()).await;
+    let mut stale = app.engine.settings().printer.unwrap();
+    stale.ip = silent;
+    app.engine.select_printer(stale).unwrap();
+    let at = Instant::now();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    let (last, _) = app.finish(&id).await;
+    assert_eq!(last.phase, JobPhase::Done, "{:?}", last.error);
+    assert!(at.elapsed() < Duration::from_secs(8), "{:?}", at.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_the_theme_does_not_bring_back_an_old_address() {
+    let mut app = app("theme", Options::default()).await;
+    let mut stale = app.engine.settings().printer.unwrap();
+    stale.ip = [127, 0, 0, 77].into();
+    app.engine.select_printer(stale).unwrap();
+    // The window read the settings now and keeps its copy.
+    let mut window = app.engine.settings();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    assert_eq!(app.finish(&id).await.0.phase, JobPhase::Done);
+    assert_eq!(app.engine.settings().printer.unwrap().ip, app.sim.ip);
+    window.theme = Theme::Dark;
+    app.engine.save_settings(window).unwrap();
+    let now = app.engine.settings();
+    assert_eq!((now.theme, now.printer.unwrap().ip), (Theme::Dark, app.sim.ip));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hidden_means_silent() {
+    let mut app = app("hidden", Options { condition: Condition::Printing, ..Options::default() }).await;
+    app.status(DeviceState::Printing).await;
+    app.engine.set_visible(false);
+    tokio::time::sleep(Duration::from_millis(3300)).await;
+    let quiet = app.sim.snmp_requests();
+    tokio::time::sleep(Duration::from_millis(3300)).await;
+    assert_eq!(app.sim.snmp_requests(), quiet);
+    app.engine.set_visible(true);
+    app.status(DeviceState::Printing).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnostics_end_with_done_and_the_report_is_written() {
+    let mut app = app("checks", Options::default()).await;
+    app.engine.start_diagnostics();
+    let mut outcomes = std::collections::HashMap::new();
+    app.next(Duration::from_secs(10), |e| match e {
+        Event::Check(c) => {
+            outcomes.insert(c.id, c.outcome);
+            None
+        }
+        Event::ChecksDone => Some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(outcomes[&CheckId::PrintPort], CheckOutcome::Pass);
+    assert!(outcomes.values().all(|o| *o != CheckOutcome::Running));
+    let report = app.engine.export_report(&app.dir.join("report.txt")).await.unwrap();
+    let text = std::fs::read_to_string(report).unwrap();
+    assert!(text.contains("DCP-1610W") && !text.contains(printer_sim::SERIAL));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_pdf_needs_its_password_once() {
+    let mut app = app("locked", Options::default()).await;
+    let locked = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bp-print/tests/data/locked-aes256.pdf");
+    let code = |r: Result<DocumentInfo>| r.unwrap_err().code;
+    assert_eq!(code(app.engine.document_info(&locked, None).await), ErrorCode::PasswordProtected);
+    assert_eq!(code(app.engine.document_info(&locked, Some("wrong")).await), ErrorCode::PasswordProtected);
+    assert!(app.engine.document_preview(&locked, 1, 100).await.is_err());
+    assert_eq!(app.engine.document_info(&locked, Some("secret-123")).await.unwrap().pages, 2);
+    // From here on previews, printing and opening it again work without asking.
+    app.engine.document_preview(&locked, 1, 100).await.unwrap();
+    assert_eq!(app.engine.document_info(&locked, None).await.unwrap().pages, 2);
+    let request = PrintRequest { path: locked, title: "t".into(), options: print_options() };
+    let id = app.engine.start_print(request).unwrap();
+    assert_eq!(app.finish(&id).await.0.phase, JobPhase::Done);
+}

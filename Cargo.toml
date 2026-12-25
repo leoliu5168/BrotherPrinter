@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["app/src-tauri"]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+bp-types = { path = "crates/bp-types" }
+bp-print = { path = "crates/bp-print" }
+bp-net = { path = "crates/bp-net" }
+bp-windows = { path = "crates/bp-windows" }
+bp-engine = { path = "crates/bp-engine" }
+printer-sim = { path = "crates/printer-sim" }
+bp-office = { path = "crates/bp-office" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "process", "fs"] }
+tokio-util = "0.7"
+tracing = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Image and PDF code is unusably slow without optimisation; ours stays quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,15 @@
+{
+  "name": "swiftprint-app",
+  "private": true,
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "description": "Only the Tauri command line tool; the web page is in ui/.",
+  "scripts": {
+    "tauri": "tauri",
+    "ui:build": "node ../scripts/build-ui.mjs",
+    "ui:dev": "npm --prefix ui run dev"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

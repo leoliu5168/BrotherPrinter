@@ -1,0 +1,24 @@
+{
+  "name": "swiftprint-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node tests/walk.mjs"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@types/node": "^26.6.12",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "5.9",
+    "vite": "^8.4.6"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  }
+}

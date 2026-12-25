@@ -1,0 +1,18 @@
+[package]
+name = "bp-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bp-types.workspace = true
+if-addrs = "0.13"
+jpeg-decoder = { version = "0.3", default-features = false }
+jpeg-encoder = "0.6"
+png = "0.18"
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+printer-sim.workspace = true

@@ -1,0 +1,628 @@
+//! Job manager and orchestration, independent of Tauri so it can be tested headless.
+
+mod documents;
+mod jobs;
+mod pages;
+mod settings;
+mod status;
+
+use bp_net::Ports;
+use bp_types::*;
+use documents::Documents;
+use jobs::Jobs;
+use pages::Pages;
+use settings::SettingsStore;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, watch, Notify, Semaphore};
+use tokio_util::sync::DropGuard;
+
+/// One-to-one with the Tauri events listed in docs/ARCHITECTURE.md.
+#[derive(Debug, Clone)]
+pub enum Event {
+    Discovery(DiscoveryEvent),
+    Status(PrinterStatus),
+    Network(NetworkInfo),
+    Job(JobUpdate),
+    Check(CheckResult),
+    ChecksDone,
+    SetupStep(SetupStep),
+}
+
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    /// Scanned pages and converted documents live here; emptied on start.
+    pub cache_dir: PathBuf,
+    /// `settings.json` lives here.
+    pub config_dir: PathBuf,
+    pub ports: Ports,
+}
+
+/// Cheap to clone. Must be created inside a tokio runtime. No method blocks the caller for long:
+/// anything slow is spawned and reported through the event channel.
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+    /// Background tasks hold `inner` too, so "last user-facing handle gone" is tracked here.
+    _alive: Arc<DropGuard>,
+}
+
+pub(crate) struct Inner {
+    ports: Ports,
+    rt: Handle,
+    events: mpsc::UnboundedSender<Event>,
+    settings: SettingsStore,
+    jobs: Jobs,
+    pages: Pages,
+    documents: Documents,
+    /// The machine does one thing at a time; jobs queue here in order.
+    device: Arc<Semaphore>,
+    status: Mutex<Option<PrinterStatus>>,
+    visible: watch::Sender<bool>,
+    poll_now: Notify,
+    discovery: Mutex<Option<CancellationToken>>,
+    diagnostics: Mutex<Option<CancellationToken>>,
+    host_wifi: Mutex<Option<(WifiLink, bool)>>,
+    last_prewake: Mutex<Option<Instant>>,
+    shutdown: CancellationToken,
+}
+
+/// A sleeping printer accepts a connection sooner than this.
+const LOOK_AROUND_AFTER: Duration = Duration::from_secs(4);
+
+/// A poisoned lock only means some other task panicked; the data here is always whole.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn no_printer() -> AppError {
+    AppError::new(ErrorCode::Unreachable, "no printer selected")
+}
+
+impl Engine {
+    pub fn new(config: EngineConfig) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        let (events, rx) = mpsc::unbounded_channel();
+        let inner = Arc::new(Inner {
+            ports: config.ports,
+            rt: Handle::current(),
+            events,
+            settings: SettingsStore::load(&config.config_dir),
+            jobs: Jobs::default(),
+            pages: Pages::new(config.cache_dir.join("scans")),
+            documents: Documents::new(config.cache_dir.join("documents")),
+            device: Arc::new(Semaphore::new(1)),
+            status: Mutex::new(None),
+            visible: watch::channel(true).0,
+            poll_now: Notify::new(),
+            discovery: Mutex::new(None),
+            diagnostics: Mutex::new(None),
+            host_wifi: Mutex::new(None),
+            last_prewake: Mutex::new(None),
+            shutdown: CancellationToken::new(),
+        });
+        status::spawn_poller(&inner);
+        let alive = Arc::new(inner.shutdown.clone().drop_guard());
+        (Self { inner, _alive: alive }, rx)
+    }
+
+    // -------------------------------------------------------- settings ---
+
+    pub fn settings(&self) -> Settings {
+        self.inner.settings.get()
+    }
+
+    pub fn save_settings(&self, mut settings: Settings) -> Result<()> {
+        let current = self.inner.settings.get().printer;
+        // The window may have read its copy before the machine moved to another address.
+        if let (Some(known), Some(copy)) = (&current, &mut settings.printer) {
+            if known.id == copy.id {
+                *copy = known.clone();
+            }
+        }
+        let changed = current != settings.printer;
+        self.inner.settings.set(settings)?;
+        if changed {
+            self.inner.printer_changed();
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------ printer & status ---
+
+    pub fn start_discovery(&self) {
+        let cancel = CancellationToken::new();
+        if let Some(old) = lock(&self.inner.discovery).replace(cancel.clone()) {
+            old.cancel();
+        }
+        let inner = self.inner.clone();
+        self.inner.rt.spawn(async move {
+            let mut found = bp_net::discover(inner.ports, cancel.clone());
+            while let Some(event) = found.recv().await {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if let DiscoveryEvent::Found { printer } = &event {
+                    inner.follow_moved_printer(printer);
+                }
+                inner.emit(Event::Discovery(event));
+            }
+        });
+    }
+
+    pub fn stop_discovery(&self) {
+        if let Some(token) = lock(&self.inner.discovery).take() {
+            token.cancel();
+        }
+    }
+
+    pub async fn probe_printer(&self, ip: IpAddr) -> Result<Printer> {
+        let mut printer = bp_net::probe(ip, self.inner.ports).await?;
+        printer.source = DiscoverySource::Manual;
+        Ok(printer)
+    }
+
+    pub fn select_printer(&self, printer: Printer) -> Result<()> {
+        self.inner.settings.update(|s| s.printer = Some(printer))?;
+        self.inner.printer_changed();
+        Ok(())
+    }
+
+    pub fn refresh_status(&self) {
+        self.inner.poll_now.notify_one();
+    }
+
+    /// Pauses polling while the window is hidden or minimised.
+    pub fn set_visible(&self, visible: bool) {
+        self.inner.visible.send_if_modified(|v| std::mem::replace(v, visible) != visible);
+    }
+
+    /// Android supplies this from its plugin; on Windows the engine asks `bp-windows` itself.
+    pub fn set_host_wifi(&self, link: WifiLink, needs_permission: bool) {
+        *lock(&self.inner.host_wifi) = Some((link, needs_permission));
+    }
+
+    pub async fn network_info(&self) -> NetworkInfo {
+        let info = self.inner.network_info().await;
+        self.inner.emit(Event::Network(info.clone()));
+        info
+    }
+
+    // ------------------------------------------------------- documents ---
+
+    /// Office files are converted first, which can take seconds; `cancel_document` stops it.
+    /// A protected PDF fails with `PasswordProtected` until it is opened with its password, which
+    /// is then remembered for previews and printing as long as the app runs.
+    pub async fn document_info(&self, path: &Path, password: Option<&str>) -> Result<DocumentInfo> {
+        // Loading a document means a print is coming: wake the machine while the user looks at
+        // the preview, so that the wait is over by the time they press print.
+        self.inner.prewake();
+        self.inner.documents.open(path, password).await
+    }
+
+    pub fn cancel_document(&self) {
+        self.inner.documents.cancel();
+    }
+
+    pub async fn document_preview(&self, path: &Path, page: u32, max_px: u32) -> Result<Vec<u8>> {
+        let password = self.inner.documents.password(path);
+        bp_print::render_preview(path, password.as_deref(), page, max_px.clamp(16, 4096)).await
+    }
+
+    // ------------------------------------------------------------ jobs ---
+
+    /// Job ids are returned at once; progress arrives as `Event::Job`.
+    pub fn start_print(&self, request: PrintRequest) -> Result<String> {
+        self.inner.require_printer()?;
+        let title = request.title.clone();
+        Ok(jobs::spawn(&self.inner, JobKind::Print, title, move |inner, job| async move {
+            inner.print_file(&request, &job.ctx).await
+        }))
+    }
+
+    pub fn start_scan(&self, request: ScanRequest) -> Result<String> {
+        self.inner.require_printer()?;
+        Ok(jobs::spawn(&self.inner, JobKind::Scan, String::new(), move |inner, job| async move {
+            let dir = inner.pages.dir()?;
+            let pages = inner.scan_to(&request, &dir, &job.ctx).await?;
+            inner.pages.add(&pages);
+            job.scanned(pages);
+            Ok(())
+        }))
+    }
+
+    pub fn start_copy(&self, request: CopyRequest) -> Result<String> {
+        self.inner.require_printer()?;
+        Ok(jobs::spawn(&self.inner, JobKind::Copy, String::new(), move |inner, job| async move {
+            inner.copy(&request, &job.ctx).await
+        }))
+    }
+
+    pub fn print_scanned(&self, page_ids: Vec<String>, options: PrintOptions) -> Result<String> {
+        self.inner.require_printer()?;
+        let pages = self.inner.pages.get_all(&page_ids)?;
+        Ok(jobs::spawn(&self.inner, JobKind::Print, String::new(), move |inner, job| async move {
+            let title = "Scan".to_string();
+            let (pages, _fine) = inner.pages.for_printing(pages).await?;
+            if let [page] = pages.as_slice() {
+                let request = PrintRequest { path: page.path.clone(), title, options };
+                return inner.print_file(&request, &job.ctx).await;
+            }
+            // One PDF keeps the pages together as a single job with collated copies.
+            let path = inner.pages.dir()?.join(format!("print-{}.pdf", job.id));
+            job.ctx.report(JobPhase::Processing, None, None, Some(pages.len() as u32));
+            let result = async {
+                bp_net::export_pages(&pages, ExportFormat::Pdf, &path).await?;
+                let request = PrintRequest { path: path.clone(), title, options };
+                inner.print_file(&request, &job.ctx).await
+            }
+            .await;
+            let _ = tokio::fs::remove_file(&path).await;
+            result
+        }))
+    }
+
+    pub fn cancel_job(&self, id: &str) {
+        self.inner.jobs.cancel(id);
+    }
+
+    // --------------------------------------------------- scanned pages ---
+
+    pub async fn page_image(&self, page_id: &str, max_px: u32) -> Result<Vec<u8>> {
+        let page = self.inner.pages.get(page_id)?;
+        blocking(move || pages::thumbnail(&page.path, max_px.clamp(16, 4096))).await
+    }
+
+    /// 90 degrees clockwise. Lossless: only the orientation tag changes.
+    pub async fn rotate_page(&self, page_id: &str) -> Result<ScannedPage> {
+        // One at a time: two quick clicks would read the same tag and turn only once.
+        let _turning = self.inner.pages.turning.lock().await;
+        let page = self.inner.pages.get(page_id)?;
+        let path = page.path.clone();
+        blocking(move || pages::rotate_clockwise(&path)).await?;
+        self.inner.pages.swap_sides(page_id)
+    }
+
+    pub fn delete_page(&self, page_id: &str) -> Result<()> {
+        self.inner.pages.remove(page_id)
+    }
+
+    pub async fn export_scan(&self, page_ids: &[String], format: ExportFormat, dest: &Path) -> Result<PathBuf> {
+        let pages = self.inner.pages.get_all(page_ids)?;
+        let written = bp_net::export_pages(&pages, format, dest).await?;
+        Ok(written.into_iter().next().unwrap_or_else(|| dest.to_path_buf()))
+    }
+
+    // ------------------------------------------- diagnostics and setup ---
+
+    pub fn start_diagnostics(&self) {
+        let cancel = CancellationToken::new();
+        if let Some(old) = lock(&self.inner.diagnostics).replace(cancel.clone()) {
+            old.cancel();
+        }
+        let inner = self.inner.clone();
+        self.inner.rt.spawn(async move {
+            let (tx, mut rx) = mpsc::channel(32);
+            let printer = inner.settings.get().printer;
+            let host_ip = status::host_ip(printer.as_ref().map(|p| p.ip));
+            let network = bp_net::network_checks(printer.clone(), host_ip, inner.ports, tx.clone(), cancel.clone());
+            let system = bp_windows::system_checks(printer, tx, cancel.clone());
+            let forward = async {
+                while let Some(check) = rx.recv().await {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    inner.emit(Event::Check(check));
+                }
+            };
+            tokio::join!(network, system, forward);
+            if !cancel.is_cancelled() {
+                inner.emit(Event::ChecksDone);
+            }
+        });
+    }
+
+    pub async fn apply_fix(&self, fix: FixId) -> Result<()> {
+        let printer = self.inner.settings.get().printer;
+        let result = match fix {
+            FixId::WakePrinter => {
+                let printer = printer.ok_or_else(no_printer)?;
+                let (ctx, _progress) = JobCtx::new();
+                bp_net::wake(printer.ip, self.inner.ports, &ctx).await
+            }
+            FixId::Rediscover => {
+                let printer = printer.ok_or_else(no_printer)?;
+                self.inner.rediscover(&printer, &CancellationToken::new()).await.map(|_| ())
+            }
+            other => bp_windows::apply_fix(other, printer.as_ref()).await,
+        };
+        self.refresh_status();
+        result
+    }
+
+    pub fn start_setup(&self, request: SetupRequest) -> Result<String> {
+        if !bp_windows::SUPPORTED {
+            return Err(AppError::new(ErrorCode::NotSupportedHere, "setup is Windows only"));
+        }
+        let title = request.printer.name.clone();
+        // Setup talks to Windows, not to the machine, so it does not wait for running jobs.
+        Ok(jobs::spawn_detached(&self.inner, JobKind::Setup, title, move |inner, job| async move {
+            let (tx, mut rx) = mpsc::channel(32);
+            let forward = async {
+                while let Some(step) = rx.recv().await {
+                    inner.emit(Event::SetupStep(step));
+                }
+            };
+            let (result, ()) = tokio::join!(inner.setup(request, tx, &job.ctx), forward);
+            result
+        }))
+    }
+
+    pub async fn export_report(&self, dest: &Path) -> Result<PathBuf> {
+        let report = self.inner.report().await;
+        tokio::fs::write(dest, report).await.map_err(|e| file_error(dest, &e))?;
+        Ok(dest.to_path_buf())
+    }
+}
+
+impl Inner {
+    pub(crate) fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    fn require_printer(&self) -> Result<Printer> {
+        self.settings.get().printer.ok_or_else(no_printer)
+    }
+
+    fn printer_changed(self: &Arc<Self>) {
+        *lock(&self.status) = None;
+        self.poll_now.notify_one();
+        let inner = self.clone();
+        self.rt.spawn(async move {
+            let info = inner.network_info().await;
+            inner.emit(Event::Network(info));
+        });
+    }
+
+    /// DHCP gave our printer a new address: adopt it without asking.
+    fn follow_moved_printer(self: &Arc<Self>, found: &Printer) {
+        let moved = matches!(&self.settings.get().printer, Some(p) if p.id == found.id && p.ip != found.ip);
+        if moved {
+            tracing::info!(ip = %found.ip, "printer moved to a new address");
+            if let Err(e) = self.settings.update(|s| s.printer = Some(found.clone())) {
+                tracing::warn!("saving the new address failed: {e}");
+            }
+            self.printer_changed();
+        }
+    }
+
+    /// Look for the saved printer under a new address. Matches only on its stable id.
+    async fn rediscover(self: &Arc<Self>, wanted: &Printer, cancel: &CancellationToken) -> Result<Printer> {
+        let search = cancel.child_token();
+        let _stop = search.clone().drop_guard();
+        let mut found = bp_net::discover(self.ports, search);
+        while let Some(event) = found.recv().await {
+            if let DiscoveryEvent::Found { printer } = event {
+                if printer.id == wanted.id {
+                    self.follow_moved_printer(&printer);
+                    return Ok(printer);
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::cancelled());
+        }
+        Err(AppError::new(ErrorCode::Unreachable, format!("{} not found on this network", wanted.model)))
+    }
+
+    /// An address that accepts connections, waking or finding the machine again if needed.
+    async fn ready_address(self: &Arc<Self>, ctx: &JobCtx) -> Result<IpAddr> {
+        let printer = self.require_printer()?;
+        let known_awake = matches!(
+            lock(&self.status).as_ref().map(|s| (s.state, s.updated_at)),
+            Some((DeviceState::Ready | DeviceState::Printing | DeviceState::WarmingUp | DeviceState::Attention, at))
+                if status::now_ms().saturating_sub(at) < 15_000
+        );
+        if known_awake {
+            return Ok(printer.ip);
+        }
+        // After the router hands out new addresses nobody answers at the old one, and waiting for
+        // that to be certain takes 25 seconds. So look around soon, while still trying.
+        let moved = async {
+            tokio::time::sleep(LOOK_AROUND_AFTER).await;
+            match self.rediscover(&printer, &ctx.cancel).await {
+                Ok(p) if p.ip != printer.ip => p.ip,
+                _ => std::future::pending().await,
+            }
+        };
+        let woken = tokio::select! {
+            result = bp_net::wake(printer.ip, self.ports, ctx) => result,
+            ip = moved => return bp_net::wake(ip, self.ports, ctx).await.map(|()| ip),
+        };
+        match woken {
+            Ok(()) => Ok(printer.ip),
+            Err(e) if matches!(e.code, ErrorCode::Unreachable | ErrorCode::Timeout) => {
+                match self.rediscover(&printer, &ctx.cancel).await {
+                    Ok(moved) if moved.ip != printer.ip => {
+                        bp_net::wake(moved.ip, self.ports, ctx).await?;
+                        Ok(moved.ip)
+                    }
+                    Err(c) if c.code == ErrorCode::Cancelled => Err(c),
+                    // It answers at the known address, only not to us: "switch it on" is wrong advice.
+                    Ok(_) => Err(AppError::new(ErrorCode::Busy, e.detail)),
+                    // Not found: the first error says more.
+                    Err(_) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn prewake(self: &Arc<Self>) {
+        let asleep = matches!(lock(&self.status).as_ref(), Some(s) if s.state == DeviceState::Sleeping);
+        let Some(printer) = self.settings.get().printer.filter(|_| asleep) else { return };
+        {
+            let mut last = lock(&self.last_prewake);
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let inner = self.clone();
+        self.rt.spawn(async move {
+            let (ctx, _progress) = JobCtx::new();
+            let _ = bp_net::wake(printer.ip, inner.ports, &ctx).await;
+            inner.poll_now.notify_one();
+        });
+    }
+
+    /// Without a driver on this computer the user is sent to Brother's download page; setup goes
+    /// on by itself as soon as the package has arrived.
+    async fn setup(&self, mut request: SetupRequest, steps: mpsc::Sender<SetupStep>, ctx: &JobCtx) -> Result<()> {
+        // What the search said about the driver is worth keeping while we wait.
+        let (tx, mut rx) = mpsc::channel::<SetupStep>(32);
+        let relay = async {
+            let mut found = None;
+            while let Some(step) = rx.recv().await {
+                if step.id == SetupStepId::FindDriver {
+                    found = step.detail.clone();
+                }
+                let _ = steps.send(step).await;
+            }
+            found
+        };
+        let (result, detail) = tokio::join!(bp_windows::run_setup(&request, tx, ctx), relay);
+        let missing = match result {
+            Err(e) if e.code == ErrorCode::DriverMissing => e,
+            other => return other,
+        };
+        let _ = steps.send(SetupStep { id: SetupStepId::FindDriver, outcome: CheckOutcome::Warn, detail }).await;
+        let watch = ctx.cancel.child_token();
+        let _stop = watch.clone().drop_guard();
+        let mut packages = bp_windows::watch_downloads(watch);
+        let package = tokio::select! {
+            package = packages.recv() => package,
+            _ = ctx.cancel.cancelled() => return Err(AppError::cancelled()),
+        };
+        request.driver_path = Some(package.ok_or(missing)?);
+        bp_windows::run_setup(&request, steps, ctx).await
+    }
+
+    async fn print_file(self: &Arc<Self>, request: &PrintRequest, ctx: &JobCtx) -> Result<()> {
+        let ip = self.ready_address(ctx).await?;
+        let target = (ip, self.ports.raw).into();
+        let result = bp_print::print_document(target, request, self.documents.password(&request.path).as_deref(), ctx).await;
+        self.explain(ip, result).await
+    }
+
+    async fn scan_to(self: &Arc<Self>, request: &ScanRequest, dir: &Path, ctx: &JobCtx) -> Result<Vec<ScannedPage>> {
+        let ip = self.ready_address(ctx).await?;
+        if request.route != ScanRoute::OsDriver {
+            match bp_net::scan(ip, self.ports, request, dir, ctx).await {
+                Ok(pages) => return Ok(pages),
+                // Only fall back when the direct protocol itself is the problem.
+                Err(e)
+                    if request.route == ScanRoute::Auto
+                        && bp_windows::SUPPORTED
+                        && matches!(e.code, ErrorCode::Protocol | ErrorCode::Unreachable | ErrorCode::ConnectionLost) =>
+                {
+                    tracing::warn!("direct scan failed, trying the Windows driver: {e}");
+                    return match bp_windows::wia_scan(ip, request, dir, ctx).await {
+                        // No driver to fall back to: the original failure is the useful one.
+                        Err(w) if w.code == ErrorCode::DriverMissing => Err(e),
+                        other => other,
+                    };
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        bp_windows::wia_scan(ip, request, dir, ctx).await
+    }
+
+    async fn copy(self: &Arc<Self>, request: &CopyRequest, ctx: &JobCtx) -> Result<()> {
+        let scan = ScanRequest {
+            dpi: if request.quality == PrintQuality::Fine { 600 } else { 300 },
+            color: ScanColor::Gray,
+            paper: request.paper,
+            brightness: 50,
+            contrast: 50,
+            route: ScanRoute::Auto,
+        };
+        let dir = self.pages.dir()?;
+        let pages = self.scan_to(&scan, &dir, ctx).await?;
+        let page = pages.first().ok_or_else(|| AppError::new(ErrorCode::Protocol, "scanner returned no page"))?;
+        let path = page.path.clone();
+        let dpi = page.dpi;
+        ctx.report(JobPhase::Processing, None, None, None);
+        let gray = blocking(move || pages::decode_gray(&path, dpi)).await;
+        for p in &pages {
+            let _ = tokio::fs::remove_file(&p.path).await;
+        }
+        let options = PrintOptions {
+            paper: request.paper,
+            quality: request.quality,
+            copies: request.copies,
+            fit: FitMode::Actual,
+            pages: Vec::new(),
+            darkness: request.darkness,
+        };
+        if ctx.cancel.is_cancelled() {
+            return Err(AppError::cancelled());
+        }
+        let printer = self.require_printer()?;
+        let target = (printer.ip, self.ports.raw).into();
+        let result = bp_print::print_gray(target, gray?, "Copy", &options, request.zoom_percent.clamp(25, 400), ctx).await;
+        self.explain(printer.ip, result).await
+    }
+
+    /// "Connection lost" is useless when the machine can tell us that it is out of paper.
+    async fn explain(&self, ip: IpAddr, result: Result<()>) -> Result<()> {
+        let Err(error) = result else { return Ok(()) };
+        if !matches!(error.code, ErrorCode::ConnectionLost | ErrorCode::Timeout | ErrorCode::Unreachable) {
+            return Err(error);
+        }
+        let status = bp_net::fetch_status(ip, self.ports).await;
+        let code = status.alerts.iter().filter(|a| a.severity == Severity::Error).find_map(|a| match a.code {
+            AlertCode::NoPaper => Some(ErrorCode::NoPaper),
+            AlertCode::PaperJam => Some(ErrorCode::PaperJam),
+            AlertCode::CoverOpen => Some(ErrorCode::CoverOpen),
+            AlertCode::NoToner => Some(ErrorCode::NoToner),
+            _ => None,
+        });
+        Err(AppError { code: code.unwrap_or(error.code), detail: error.detail })
+    }
+
+    async fn report(self: &Arc<Self>) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let _ = writeln!(out, "SwiftPrint {} report", env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(out, "os: {} {}", std::env::consts::OS, std::env::consts::ARCH);
+        let network = self.network_info().await;
+        let _ = writeln!(out, "network: {network:?}");
+        match self.settings.get().printer {
+            Some(p) => {
+                let _ = writeln!(out, "printer: {} at {}", p.model, p.ip);
+                let _ = writeln!(out, "status: {:?}", lock(&self.status));
+                out.push_str(&bp_net::capture_report(p.ip, self.ports, network.host.ssid.as_deref()).await);
+            }
+            None => out.push_str("printer: none selected\n"),
+        }
+        out
+    }
+}
+
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(AppError::new(ErrorCode::Internal, format!("worker failed: {e}"))))
+}
+
+pub(crate) fn file_error(path: &Path, e: &std::io::Error) -> AppError {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    AppError::new(ErrorCode::FileAccess, format!("{name}: {e}"))
+}
+
+#[cfg(test)]
+mod tests;

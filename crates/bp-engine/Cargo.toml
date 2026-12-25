@@ -1,0 +1,22 @@
+[package]
+name = "bp-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bp-types.workspace = true
+bp-print.workspace = true
+bp-net.workspace = true
+bp-windows.workspace = true
+bp-office.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+jpeg-decoder = { version = "0.3", default-features = false }
+jpeg-encoder = "0.6"
+
+[dev-dependencies]
+printer-sim.workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "bp-sti"
+description = "Network link between Brother's own Windows scanner driver and the machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "swiftprint_sti"
+crate-type = ["cdylib", "rlib"]
+
+# No dependencies: this is loaded into the scanner service of Windows.
+[dependencies]

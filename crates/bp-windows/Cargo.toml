@@ -1,0 +1,76 @@
+[package]
+name = "bp-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bp-types.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+jpeg-encoder = "0.6"
+
+[dev-dependencies]
+bp-print.workspace = true
+png = "0.18"
+jpeg-decoder = { version = "0.3", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+# The `implement` macro names this crate.
+windows-core = "0.62"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    # office, wia, wifi
+    "Networking_Connectivity",
+    "Security_Authorization_AppCapabilityAccess",
+    "Win32_Devices_ImageAcquisition",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    # system
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+]
+
+# Only the printing test needs to print through GDI.
+[target.'cfg(windows)'.dev-dependencies.windows]
+version = "0.62"
+features = ["Win32_Storage_Xps"]
+
+# Has its own `main`: the elevated copy is this very program, started again.
+[[test]]
+name = "elevation"
+harness = false

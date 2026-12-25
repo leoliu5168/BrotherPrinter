@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Single colour with holes, for Android 13+ themed icons. -->
+  <path fill="#ffffff" fill-rule="evenodd" d="M340 196h344a28 28 0 0 1 28 28v90H312v-90a28 28 0 0 1 28-28z
+    M268 350h488a72 72 0 0 1 72 72v174a72 72 0 0 1-72 72h-16v144a36 36 0 0 1-36 36H320a36 36 0 0 1-36-36V668h-16a72 72 0 0 1-72-72V422a72 72 0 0 1 72-72z
+    M546 534 416 684a10 10 0 0 0 8 17h74l-26 80c-3 11 10 19 18 10l130-150a10 10 0 0 0-8-17h-74l26-80c3-11-10-19-18-10z"/>
+</svg>

@@ -1,0 +1,287 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+html {
+  background: var(--body);
+  color: var(--ink);
+  font: 400 var(--t-md) / 1.55 var(--font);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+body {
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+figure,
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+ul,
+ol {
+  list-style: none;
+}
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+p {
+  text-wrap: pretty;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+}
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: inherit;
+  touch-action: manipulation;
+}
+button:disabled {
+  cursor: default;
+}
+svg {
+  display: block;
+}
+img {
+  -webkit-user-drag: none;
+}
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------- buttons --- */
+.btn {
+  --bg: transparent;
+  --fg: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: var(--tap);
+  padding: 0 var(--s4);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  color: var(--fg);
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  white-space: nowrap;
+  transition:
+    transform var(--mid) var(--ease),
+    opacity var(--mid) var(--ease);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 0ms;
+}
+.btn:disabled {
+  opacity: 0.5;
+}
+.btn svg {
+  flex: none;
+}
+.btn-go {
+  --bg: var(--go);
+  --fg: var(--go-ink);
+}
+.btn-go:active:not(:disabled) {
+  --bg: var(--go-press);
+}
+.btn-line {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.btn-line:active:not(:disabled),
+.btn-quiet:active:not(:disabled) {
+  --bg: var(--hover);
+}
+.btn-quiet {
+  --fg: var(--go-text);
+}
+.btn-big {
+  min-height: 56px;
+  padding: 0 var(--s5);
+  font-size: var(--t-lg);
+  border-radius: 12px;
+}
+.btn-wide {
+  width: 100%;
+}
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--tap);
+  height: var(--tap);
+  border-radius: var(--r-md);
+  transition: transform var(--mid) var(--ease);
+}
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.92);
+  background: var(--hover);
+  transition-duration: 0ms;
+}
+.icon-btn:disabled {
+  opacity: 0.35;
+}
+@media (hover: hover) {
+  .btn-line:hover:not(:disabled),
+  .btn-quiet:hover:not(:disabled) {
+    --bg: var(--hover);
+  }
+  .btn-go:hover:not(:disabled) {
+    --bg: var(--go-press);
+  }
+  .icon-btn:hover:not(:disabled) {
+    background: var(--hover);
+  }
+}
+
+/* -------------------------------------------------------------- fields --- */
+.input,
+.select {
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0 var(--s3);
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.input::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+.input:focus-visible,
+.select:focus-visible {
+  outline-offset: 0;
+}
+.select {
+  appearance: none;
+  padding-right: 36px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(-45deg, transparent 50%, currentColor 50%);
+  background-position:
+    right 18px center,
+    right 13px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+.select option {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+/* -------------------------------------------------------------- layout --- */
+.scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.muted {
+  color: var(--ink-2);
+}
+.small {
+  font-size: var(--t-sm);
+  line-height: 1.5;
+}
+
+/* ----------------------------------------------------------- animation --- */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+.rise {
+  animation: rise var(--slow) var(--ease) both;
+}
+.fade {
+  animation: fade var(--mid) linear both;
+}
+
+/* Nothing moves while nobody can see it. Set by lib/visibility. */
+html[data-hidden] *,
+html[data-hidden] *::before,
+html[data-hidden] *::after {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

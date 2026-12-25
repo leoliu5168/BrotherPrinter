@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Where Android's print settings lead when the user wants to change something or to add a printer:
+     to the app, which finds and remembers it. -->
+<print-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:addPrintersActivity="tw.swiftprint.app.MainActivity"
+    android:settingsActivity="tw.swiftprint.app.MainActivity" />
