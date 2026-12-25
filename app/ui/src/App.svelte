@@ -61,7 +61,7 @@
   {#if app.started}
     <nav aria-label="主要功能">
       {#each items as item (item.id)}
-        <button class:on={app.screen === item.id && !app.choosing} aria-current={app.screen === item.id ? 'page' : undefined} data-nav={item.id} onclick={() => app.go(item.id)}>
+        <button class={{ on: app.screen === item.id && !app.choosing }} aria-current={app.screen === item.id ? 'page' : undefined} data-nav={item.id} onclick={() => app.go(item.id)}>
           <Icon name={item.icon} /><span>{item.name}</span>
         </button>
       {/each}

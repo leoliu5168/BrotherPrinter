@@ -56,14 +56,14 @@
   }
 </script>
 
-<div class="split" class:has={pages.length > 0}>
+<div class={['split', { has: pages.length > 0 }]}>
   <section class="stage scroll">
     {#if pages.length === 0}
       <div class="intro">
         <div class="art"><Machine activity={activityOf(app.status, app.shown)} text={app.status?.panelText} label={describe(app.status)} /></div>
         <div class="say" aria-live="polite">
           {#if running && job}
-            <h1>{phaseCopy[job.phase]}{#if job.progress != null && job.phase === 'scanning'}<span class="num"> {Math.round(job.progress * 100)}%</span>{/if}</h1>
+            <h1>{phaseCopy[job.phase]}{#if job.progress != null && job.phase === 'scanning'}<span class="num">&nbsp;{Math.round(job.progress * 100)}%</span>{/if}</h1>
             <p class="muted">{waitCopy(job.phase, seconds) ?? '第一頁很快就會出現在這裡。'}</p>
           {:else if app.status?.state === 'offline'}
             <h1 class="bad">{statusCopy(app.status).title}</h1>

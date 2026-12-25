@@ -6,7 +6,7 @@
 </script>
 
 {#if app.notice}
-  <div class="notice rise" class:bad={!!said} role={said ? 'alert' : 'status'}>
+  <div class={['notice rise', { bad: !!said }]} role={said ? 'alert' : 'status'}>
     <Icon name={said ? 'warn' : 'ok'} />
     <div>
       <strong>{said?.title ?? app.notice.text}</strong>

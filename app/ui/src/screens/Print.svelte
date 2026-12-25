@@ -69,8 +69,8 @@
     <div>
       <Segments label="頁面" options={[{ value: 0, title: `全部 ${info.pages} 頁` }, { value: 1, title: '自訂' }]} bind:value={() => (some ? 1 : 0), (v) => (some = v === 1)} />
       {#if some}
-        <input class="input num range" class:invalid placeholder="例如 1-3, 5" aria-label="要列印的頁面" autocomplete="off" bind:value={range} />
-        <p class="small" class:err={invalid} class:muted={!invalid}>
+        <input class={['input num range', { invalid }]} placeholder="例如 1-3, 5" aria-label="要列印的頁面" autocomplete="off" bind:value={range} />
+        <p class={['small', { err: invalid, muted: !invalid }]}>
           {#if invalid}看不懂「{picked.bad.join('、') || range}」，請輸入像 1-3, 5 這樣的頁碼。
           {:else if picked.pages.length}會印第 {formatPages(picked.pages)} 頁{picked.clipped ? `（這份只有 ${info.pages} 頁）` : ''}
           {:else}也可以寫「奇數」「偶數」或「3-」。{/if}
@@ -100,7 +100,7 @@
   {/if}
   <button class="btn btn-go btn-big btn-wide" data-act="start-print" disabled={!info || invalid || sending} onclick={print}>
     <Icon name="print" />
-    {sending ? '送出中' : `列印${busy ? '下一份　' : ' '}${chosen.length || ''} 頁${o.copies > 1 ? ` × ${o.copies} 份` : ''}`}
+    {sending ? '送出中' : !info ? '列印' : `列印${busy ? '下一份　' : ' '}${chosen.length} 頁${o.copies > 1 ? ` × ${o.copies} 份` : ''}`}
   </button>
 {/snippet}
 
@@ -117,7 +117,7 @@
       <button class="btn btn-line add" onclick={() => app.pick()}><Icon name="plus" size={20} />加入檔案</button>
       <ul class="tabs">
         {#each app.docs as d, i (d)}
-          <li class:on={i === app.current}>
+          <li class={{ on: i === app.current }}>
             <button class="name" onclick={() => (app.current = i)}><span class="ellipsis">{d.name}</span></button>
             <button class="shut" aria-label="關閉 {d.name}" onclick={() => app.close(d)}><Icon name="close" size={18} /></button>
           </li>
@@ -477,6 +477,7 @@
     }
     .specs {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: var(--s4);
       padding: var(--s3) var(--s5);
     }

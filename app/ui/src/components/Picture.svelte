@@ -53,7 +53,10 @@
       src={url}
       {alt}
       draggable="false"
-      onload={(e) => onshape?.(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
+      onload={(e) => {
+        const img = e.currentTarget as HTMLImageElement;
+        onshape?.(img.naturalWidth, img.naturalHeight);
+      }}
     />
   {:else if failed}
     <span class="small muted">無法預覽</span>

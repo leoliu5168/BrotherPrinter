@@ -12,7 +12,7 @@
   <legend>{label}</legend>
   <div class="row">
     {#each options as o (o.value)}
-      <label class:on={o.value === value}>
+      <label class={{ on: o.value === value }}>
         <input class="sr-only" type="radio" {name} value={o.value} checked={o.value === value} onchange={() => (value = o.value)} />
         {o.title}
       </label>
@@ -22,6 +22,9 @@
 </fieldset>
 
 <style>
+  fieldset {
+    min-width: 0;
+  }
   legend {
     padding: 0;
     margin-bottom: 6px;

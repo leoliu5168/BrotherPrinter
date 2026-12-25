@@ -5,7 +5,14 @@
   import type { CheckResult, FixId } from '../lib/types';
 
   let fixing = $state<FixId | null>(null);
-  const list = $derived(expectedChecks(app.info.os).map((id) => ({ id, result: app.checks.get(id) ?? null })));
+  const list = $derived(
+    expectedChecks(app.info.os).map((id) => {
+      const result = app.checks.get(id) ?? null;
+      return { id, result, outcome: result?.outcome ?? null };
+    }),
+  );
+  /** One button per remedy, on the first line that needs it. */
+  const offers = $derived(list.filter((l, i) => l.result?.fix && list.findIndex((x) => x.result?.fix === l.result?.fix) === i).map((l) => l.id));
   const done = $derived(!app.checking && app.checks.size > 0);
   const results = $derived([...app.checks.values()]);
   const failed = $derived(results.filter((c) => c.outcome === 'fail'));
@@ -40,15 +47,14 @@
 <div class="page scroll">
   <header>
     <div aria-live="polite">
-      <h1 class:bad={done && failed.length > 0}>{verdict.title}</h1>
+      <h1 class={{ bad: done && failed.length > 0 }}>{verdict.title}</h1>
       <p class="muted">{verdict.hint}</p>
     </div>
     <button class="btn btn-go btn-big" data-act="start-check" disabled={app.checking} onclick={() => app.check()}>{app.checking ? '檢查中' : done ? '再檢查一次' : '開始檢查'}</button>
   </header>
 
   <ol>
-    {#each list as { id, result } (id)}
-      {@const outcome = result?.outcome ?? null}
+    {#each list as { id, result, outcome } (id)}
       <li class={outcome ?? 'idle'}>
         <span class="mark" aria-hidden="true">
           {#if outcome === 'pass'}<Icon name="ok" size={20} />{:else if outcome === 'fail'}<Icon name="close" size={20} />{:else if outcome === 'warn'}<Icon name="warn" size={20} />{:else if outcome === 'running' || (app.checking && !outcome)}<i class="spin"></i>{:else}<i class="blank"></i>{/if}
@@ -58,7 +64,7 @@
           {#if result?.detail && outcome !== 'running'}<small class="num selectable">{result.detail}</small>{/if}
           {#if outcome === 'skipped'}<small>前面的問題解決後才能檢查</small>{/if}
         </span>
-        {#if result?.fix && outcome !== 'running' && (outcome !== 'pass' || result.fix === 'wakePrinter')}
+        {#if result?.fix && offers.includes(id) && outcome !== 'running' && (outcome !== 'pass' || result.fix === 'wakePrinter')}
           <button class="btn {outcome === 'fail' ? 'btn-go' : 'btn-line'}" disabled={!!fixing || app.checking} onclick={() => fix(result)}>
             {fixing === result.fix ? fixCopy[result.fix].hint || '處理中' : fixCopy[result.fix].title}
           </button>

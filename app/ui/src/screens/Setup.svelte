@@ -24,7 +24,11 @@
   }
   async function pick() {
     const path = await app.run(app.api.pickDriver());
-    if (path) void start(path);
+    if (!path) return;
+    // The running setup is only waiting for a download; the file at hand replaces it.
+    if (app.setupJob) await app.run(app.api.cancelJob(app.setupJob));
+    app.setupJob = null;
+    void start(path);
   }
 </script>
 
@@ -39,7 +43,7 @@
         <p class="muted">一鍵把 {app.printer?.name ?? '印表機'} 裝進 Windows。這個 App 本身不需要安裝驅動就能列印和掃描。</p>
       {/if}
     </div>
-    <button class="btn btn-go btn-big" data-act="start-setup" disabled={running} onclick={() => start()}>{running ? '安裝中' : finished ? '重新安裝' : '一鍵安裝'}</button>
+    <button class="btn btn-go btn-big" data-act="start-setup" disabled={running} onclick={() => start()}>{needsDriver && running ? '等待下載' : running ? '安裝中' : finished ? '重新安裝' : '一鍵安裝'}</button>
   </header>
 
   {#if needsDriver}

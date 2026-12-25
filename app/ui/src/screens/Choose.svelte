@@ -38,7 +38,7 @@
     <h1>
       {#if app.printers.length}選擇你的印表機{:else if app.searching}正在找印表機{:else}還沒找到印表機{/if}
     </h1>
-    <div class="track" class:idle={!app.searching}><i style:transform="scaleX({app.searchProgress})"></i></div>
+    <div class={['track', { idle: !app.searching }]}><i style:transform="scaleX({app.searchProgress})"></i></div>
 
     {#if app.printers.length}
       <ul>
@@ -76,7 +76,7 @@
       {#if error}
         <p class="small err" role="alert">{error.detail || error.code !== 'unreachable' ? errorCopy[error.code].title + '。' + errorCopy[error.code].hint : 'IP 位址是四組數字，中間用點隔開。'}</p>
       {:else}
-        <p class="small muted">在印表機上按「功能」，找到「網路 → WLAN → TCP/IP → IP 位址」就看得到。</p>
+        <p class="small muted">在印表機上按「功能 Menu」，依序選 Network → WLAN → TCP/IP → IP Address 就看得到。</p>
       {/if}
     </details>
   </div>

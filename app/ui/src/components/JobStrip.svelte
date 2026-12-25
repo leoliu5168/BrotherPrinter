@@ -16,8 +16,8 @@
 </script>
 
 {#if job}
-  <section class="strip rise" class:bad={job.phase === 'failed'} aria-label="目前的工作">
-    <div class="bar" class:busy={!isFinal(job) && job.progress === null}>
+  <section class={['strip rise', { bad: job.phase === 'failed' }]} aria-label="目前的工作">
+    <div class={['bar', { busy: !isFinal(job) && job.progress === null }]}>
       <i style:transform="scaleX({isFinal(job) ? (job.phase === 'done' ? 1 : 0) : (job.progress ?? 0.35)})"></i>
     </div>
     <span class="dot {job.phase}"></span>

@@ -1,16 +1,26 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import Machine from '../components/Machine.svelte';
-  import { statusCopy, supplyCopy } from '../lib/copy';
+  import { jobKindCopy, phaseCopy, statusCopy, supplyCopy, waitCopy } from '../lib/copy';
   import { activityOf, describe } from '../lib/machine';
-  import { app } from '../lib/store.svelte';
+  import { app, isFinal } from '../lib/store.svelte';
   import type { Supply } from '../lib/types';
 
   const s = $derived(app.status);
-  const said = $derived(statusCopy(s));
+  const job = $derived(app.shown && !isFinal(app.shown) && app.shown.phase !== 'queued' ? app.shown : null);
+  const stuck = $derived(!!s?.alerts.some((a) => a.severity === 'error'));
+  /** Our own job is the news, unless the machine needs a hand. */
+  const said = $derived(
+    job && !stuck
+      ? {
+          title: job.phase === 'sending' ? '正在列印' : phaseCopy[job.phase],
+          hint: waitCopy(job.phase, (app.now - job.since) / 1000) ?? `${jobKindCopy[job.kind]}進行中，可以繼續做別的事。`,
+        }
+      : statusCopy(s),
+  );
   const activity = $derived(activityOf(s, app.shown));
   const warning = $derived(s?.alerts.find((a) => a.severity !== 'error'));
-  const bad = $derived(!!s && (s.state === 'offline' || s.state === 'attention'));
+  const bad = $derived(!!s && (stuck || (!job && (s.state === 'offline' || s.state === 'attention'))));
   const online = $derived(!!s && s.state !== 'offline');
   let refreshing = $state(false);
 
@@ -34,10 +44,10 @@
   <section class="stage">
     <div class="machine"><Machine {activity} text={online ? s?.panelText : ''} label={describe(s)} /></div>
     <div class="say" aria-live="polite">
-      <h1 class:bad>{said.title}</h1>
+      <h1 class={{ bad }}>{said.title}</h1>
       <p class="muted">{said.hint}</p>
       {#if warning && !bad}<p class="warn"><Icon name="warn" size={20} />{statusCopy({ ...s!, state: 'attention', alerts: [warning] }).title}</p>{/if}
-      {#if s?.state === 'offline'}
+      {#if s?.state === 'offline' && !job}
         <button class="btn btn-line" onclick={() => (app.go('check'), app.check())}>找出原因</button>
       {/if}
     </div>
@@ -51,19 +61,19 @@
   <section class="facts">
     <header>
       <h2 class="ellipsis">{app.printer?.name ?? '印表機'}</h2>
-      <button class="icon-btn" class:refreshing aria-label="重新整理狀態" onclick={refresh}><Icon name="refresh" size={20} /></button>
+      <button class={['icon-btn', { refreshing }]} aria-label="重新整理狀態" onclick={refresh}><Icon name="refresh" size={20} /></button>
     </header>
     <dl>
       <div>
         <dt>碳粉</dt>
-        <dd class:low={s?.toner.level === 'low' || s?.toner.level === 'empty'}>
+        <dd class={{ low: s?.toner.level === 'low' || s?.toner.level === 'empty' }}>
           {amount(s?.toner)}
           {#if s?.toner.percent != null}<i class="gauge"><b style:transform="scaleX({s.toner.percent / 100})"></b></i>{/if}
         </dd>
       </div>
       <div>
         <dt>感光鼓</dt>
-        <dd class:low={s?.drum.level === 'low' || s?.drum.level === 'empty'}>
+        <dd class={{ low: s?.drum.level === 'low' || s?.drum.level === 'empty' }}>
           {amount(s?.drum)}
           {#if s?.drum.percent != null}<i class="gauge"><b style:transform="scaleX({s.drum.percent / 100})"></b></i>{/if}
         </dd>
@@ -90,7 +100,7 @@
       <div><dt>印表機位址</dt><dd class="num selectable">{app.printer?.ip ?? ''}</dd></div>
     </dl>
     {#if same !== null}
-      <p class="same" class:no={!same}><Icon name={same ? 'ok' : 'warn'} size={20} />{same ? '在同一個網路，可以直接使用' : '不在同一個網路，請讓兩邊連到同一個 Wi-Fi'}</p>
+      <p class={['same', { no: !same }]}><Icon name={same ? 'ok' : 'warn'} size={20} />{same ? '在同一個網路，可以直接使用' : '不在同一個網路，請讓兩邊連到同一個 Wi-Fi'}</p>
     {/if}
     {#if s}<p class="small muted num when">{time} 更新</p>{/if}
   </section>
