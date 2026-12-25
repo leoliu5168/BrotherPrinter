@@ -9,25 +9,29 @@
   import Slider from '../components/Slider.svelte';
   import Stepper from '../components/Stepper.svelte';
   import TurnOver from '../components/TurnOver.svelte';
-  import { copyDoing, copyStepCopy, phaseCopy, qualityCopy, statusCopy, waitCopy } from '../lib/copy';
+  import { cardCopy, copyDoing, copySteps, copyTurn, phaseCopy, qualityCopy, statusCopy, waitCopy } from '../lib/copy';
   import { activityOf, describe } from '../lib/machine';
   import { app, isFinal } from '../lib/store.svelte';
-  import type { PrintQuality, Sides } from '../lib/types';
+  import type { CardCopy, PrintQuality, Sides } from '../lib/types';
 
   let copies = $state(1);
   let darkness = $state(0);
   let zoomPercent = $state(100);
   let quality = $state<PrintQuality>('normal');
   let sides = $state<Sides>('one');
+  /** What lies on the glass: a sheet of paper or an identity card. */
+  let kind = $state<'paper' | 'card'>('paper');
+  let layout = $state<CardCopy>('onePage');
   let sending = $state(false);
   const both = $derived(app.copying);
-  const STEPS = ['掃第一面', '掃第二面', '印一面', '印另一面'];
+  const card = $derived(both ? !!both.request.card : kind === 'card');
   const later = () => app.copying && (app.copying.ask = false);
 
   const job = $derived(app.shown?.kind === 'copy' ? app.shown : null);
   const running = $derived(!!job && !isFinal(job));
-  /** Of four: scan, scan, print, print. */
-  const at = $derived(!both ? 0 : both.job && job ? copyDoing(both.step, both.scanned).nth - 1 : { front: 0, back: 1, finish: 3 }[both.step]);
+  const doing = $derived(both ? copyDoing(both.step, both.scanned, both.request.card) : null);
+  const at = $derived((doing?.nth ?? 1) - 1);
+  const turn = $derived(both ? copyTurn(both.step, both.request.card) : null);
   const activity = $derived(activityOf(app.status, app.shown));
   const blocked = $derived(app.status?.alerts.some((a) => a.severity === 'error') || app.status?.state === 'offline');
   const seconds = $derived(job ? (app.now - job.since) / 1000 : 0);
@@ -35,7 +39,9 @@
   const tone = (v: number) => (v === 0 ? '標準' : v > 0 ? `加深 ${v}` : `調淡 ${-v}`);
   async function begin() {
     sending = true;
-    await app.startCopy({ copies, paper: 'a4', quality, darkness, zoomPercent }, sides);
+    // Always what is chosen on the screen right now.
+    if (kind === 'card') await app.startCopy({ copies, paper: 'a4', quality, darkness, zoomPercent: 100, card: layout }, layout === 'oneSide' ? 'one' : 'long');
+    else await app.startCopy({ copies, paper: 'a4', quality, darkness, zoomPercent, card: null }, sides);
     sending = false;
   }
   const stop = () => {
@@ -46,32 +52,44 @@
 
 <div class="split">
   <section class="stage">
-    <div class="art"><Glass running={activity === 'scanning'} progress={job?.phase === 'scanning' ? job.progress : null} label={describe(app.status)} /></div>
+    <div class={['kind', { held: !!both }]}>
+      {#each [['paper', '文件'], ['card', '證件']] as const as [value, title] (value)}
+        <button class={{ on: kind === value }} data-act="copy-{value}" aria-pressed={kind === value} disabled={!!both} onclick={() => (kind = value)}>{title}</button>
+      {/each}
+    </div>
+    <div class="middle">
+    <div class="art"><Glass {card} running={activity === 'scanning'} progress={job?.phase === 'scanning' ? job.progress : null} label={describe(app.status)} /></div>
     <div class="say" aria-live="polite">
       {#if running && job}
-        <h1>{both?.job ? copyDoing(both.step, both.scanned).text : phaseCopy[job.phase]}</h1>
+        <h1>{both?.job && doing ? doing.text : phaseCopy[job.phase]}</h1>
         <p class="muted">{waitCopy(job.phase, seconds) ?? '可以離開這個畫面，影印會繼續。'}</p>
       {:else if blocked}
         <h1 class="bad">{statusCopy(app.status).title}</h1>
         <p class="muted">{statusCopy(app.status).hint}</p>
       {:else}
-        <h1>把原稿放上玻璃</h1>
-        <p class="muted">要印的那面朝下，對齊左上角</p>
+        <h1>{card ? '把證件放在左上角' : '把原稿放上玻璃'}</h1>
+        <p class="muted">{card ? '正面朝下，離邊約半公分' : '要印的那面朝下，對齊左上角'}</p>
       {/if}
+    </div>
     </div>
   </section>
   <Dock
     quiet={!!both}
     chips={[
       { id: 'copies', name: '份數', value: `${copies} 份` },
-      { id: 'sides', name: '單面或雙面', value: sides === 'one' ? '單面' : '雙面' },
-      { id: 'zoom', name: '縮放', value: zoomPercent === 100 ? '原尺寸' : `${zoomPercent}%` },
+      ...(card
+        ? [{ id: 'layout', name: '正反面怎麼排', value: cardCopy[layout].title }]
+        : [
+            { id: 'sides', name: '單面或雙面', value: sides === 'one' ? '單面' : '雙面' },
+            { id: 'zoom', name: '縮放', value: zoomPercent === 100 ? '原尺寸' : `${zoomPercent}%` },
+          ]),
       { id: 'tone', name: '濃淡', value: darkness ? tone(darkness) : '濃淡標準' },
       { id: 'quality', name: '品質', value: `${qualityCopy[quality].title}品質` },
     ]}
   >
     {#snippet setting(id)}
       {#if id === 'copies'}<Stepper label="份數" bind:value={copies} />
+      {:else if id === 'layout'}<Segments label="正反面怎麼排" options={Object.entries(cardCopy).map(([value, c]) => ({ value: value as CardCopy, ...c }))} bind:value={layout} />
       {:else if id === 'sides'}<BothSides bind:value={sides} />
       {:else if id === 'zoom'}<Slider label="縮放" min={50} max={200} step={5} bind:value={zoomPercent} text={(v) => (v === 100 ? '原尺寸' : `${v}%`)} />
       {:else if id === 'tone'}<Slider label="濃淡" min={-50} max={50} step={5} bind:value={darkness} text={tone} />
@@ -80,19 +98,19 @@
     {#snippet start()}
       {#if both}
         {#if !both.job}<div class="portion" role="status">
-          <span class="dots" aria-hidden="true">{#each STEPS as step, i (step)}<i class={{ past: i < at, now: i === at }}></i>{/each}</span>
-          <strong>{both.failed ? '這一步沒有完成' : copyStepCopy[both.step].before}</strong>
-          <span class="small">{both.failed ? '掃好的第一面還在。確認印表機和紙張後再試一次。' : `雙面影印，第 ${at + 1} 步，共 4 步`}</span>
+          <span class="dots" aria-hidden="true">{#each { length: copySteps(both.request.card) }, i}<i class={{ past: i < at, now: i === at }}></i>{/each}</span>
+          <strong>{both.failed ? '這一步沒有完成' : turn?.before}</strong>
+          <span class="small">{both.failed ? '掃好的第一面還在。確認印表機和紙張後再試一次。' : `${card ? '證件影印' : '雙面影印'}，第 ${at + 1} 步，共 ${copySteps(both.request.card)} 步`}</span>
         </div>{/if}
         <div class="pair">
         <button class="btn btn-line btn-big" data-act="copy-stop" onclick={stop}>不印了</button>
         <button class="btn btn-go btn-big btn-wide btn-start" data-act="copy-step" disabled={!!both.job} onclick={() => (both.failed ? app.copyStep() : (both.ask = true))}>
-          <Icon name="copy" />{both.job ? '進行中' : both.failed ? '再試一次' : both.step === 'back' ? '掃第二面' : '印另一面'}
+          <Icon name="copy" />{both.job ? '進行中' : both.failed ? '再試一次' : both.step === 'finish' ? '印另一面' : card ? '掃背面' : '掃第二面'}
         </button>
         </div>
       {:else}
         <button class="btn btn-go btn-big btn-wide btn-start" data-act="start-copy" disabled={sending} onclick={begin}>
-          <Icon name="copy" />{running ? '再影印一次' : sides === 'one' ? '開始影印' : '開始雙面影印'}{copies > 1 ? ` ${copies} 份` : ''}
+          <Icon name="copy" />{running ? '再影印一次' : card ? '影印證件' : sides === 'one' ? '開始影印' : '開始雙面影印'}{copies > 1 ? ` ${copies} 份` : ''}
         </button>
       {/if}
     {/snippet}
@@ -100,10 +118,10 @@
 </div>
 
 {#if both?.ask && !both.job}
-  <Dialog title={copyStepCopy[both.step].before} onclose={later}>
-    {#if both.step === 'back'}<TurnOver />{:else}<PutBack />{/if}
+  <Dialog title={turn?.before ?? ''} onclose={later}>
+    {#if both.step === 'back'}<TurnOver {card} />{:else}<PutBack />{/if}
     <div class="acts">
-      <button class="btn btn-go btn-big btn-start" data-act="copy-go" onclick={() => app.copyStep()}>{copyStepCopy[both.step].go}</button>
+      <button class="btn btn-go btn-big btn-start" data-act="copy-go" onclick={() => app.copyStep()}>{turn?.go}</button>
       <button class="btn btn-line btn-big" onclick={later}>等一下</button>
     </div>
   </Dialog>
@@ -173,13 +191,43 @@
   }
   .stage {
     display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+    min-height: 0;
+    padding: var(--s4) var(--gutter) var(--s5);
+    text-align: center;
+  }
+  .kind {
+    justify-self: center;
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 27px;
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
+  }
+  .kind button {
+    min-width: 104px;
+    min-height: 46px;
+    padding: 0 var(--s4);
+    border-radius: 23px;
+    font-weight: 600;
+    transition: background var(--mid) linear;
+  }
+  .kind .on {
+    background: linear-gradient(180deg, var(--go-2), var(--go));
+    color: var(--go-ink);
+  }
+  /* In the middle of it: the place stays, so nothing moves. */
+  .held {
+    opacity: 0.45;
+  }
+  .middle {
+    display: grid;
     align-content: center;
     justify-items: center;
-    gap: var(--s5);
+    gap: var(--s4);
     min-height: 0;
     container-type: size;
-    padding: var(--s5) var(--gutter);
-    text-align: center;
   }
   .art {
     width: min(86cqw, 380px, 56cqh);
@@ -202,8 +250,7 @@
       background-size: 160% 80%;
     }
     .stage {
-      padding: var(--s4) var(--gutter);
-      gap: var(--s4);
+      padding: var(--s3) var(--gutter);
     }
     .art {
       width: min(74cqw, 50cqh);

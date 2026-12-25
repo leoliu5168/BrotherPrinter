@@ -458,7 +458,7 @@ class Store {
         // Without a front there is nothing to go on with.
         if (c.step === 'front') this.copying = null;
         else c.failed = true;
-      } else if (c.step === 'finish') this.copying = null;
+      } else if (c.step === 'finish' || (c.step === 'back' && c.request.card === 'onePage')) this.copying = null;
       else Object.assign(c, { step: c.step === 'front' ? 'back' : 'finish', ask: true });
     }
   }

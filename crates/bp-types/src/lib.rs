@@ -328,11 +328,27 @@ pub struct CopyRequest {
     pub darkness: i8,
     /// 25..=400
     pub zoom_percent: u16,
+    /// An identity card or the like instead of a sheet of paper.
+    #[serde(default)]
+    pub card: Option<CardCopy>,
     #[serde(default)]
     pub side: CopySide,
     /// As in [`PrintOptions`], for the back.
     #[serde(default)]
     pub turned: bool,
+}
+
+/// Where the two sides of a card go, always in their own size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CardCopy {
+    /// One above the other on the same side of the paper, as the machine's own key does it.
+    /// [`CopySide::Back`] prints both and nothing is left to finish.
+    OnePage,
+    /// Exactly behind each other on both sides of the paper.
+    BothSides,
+    /// Only the side that lies on the glass.
+    OneSide,
 }
 
 /// Copying both sides takes three steps, between which the user turns the original and then puts

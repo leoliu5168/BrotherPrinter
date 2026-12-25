@@ -221,6 +221,7 @@ async fn copying() {
         quality: PrintQuality::Normal,
         darkness: 0,
         zoom_percent: 100,
+        card: None,
         side: CopySide::Single,
         turned: false,
     };
@@ -287,6 +288,44 @@ async fn a_counter_that_stands_still_stops_nothing() {
     assert_eq!(printed(&app.sim).len(), 2);
 }
 
+/// An identity card: both sides on one page without putting any paper back, or exactly behind each
+/// other, or only one side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copying_a_card() {
+    let mut app = app("card", Options::default()).await;
+    let step = |card, side, turned| CopyRequest {
+        copies: 1,
+        paper: PaperSize::A4,
+        quality: PrintQuality::Normal,
+        darkness: 0,
+        zoom_percent: 100,
+        card: Some(card),
+        side,
+        turned,
+    };
+    for (request, glass, jobs) in [
+        (step(CardCopy::OnePage, CopySide::Front, false), 0, 0),
+        (step(CardCopy::OnePage, CopySide::Back, false), 1, 1),
+        (step(CardCopy::BothSides, CopySide::Front, false), 0, 1),
+        (step(CardCopy::BothSides, CopySide::Back, true), 1, 2),
+        (step(CardCopy::BothSides, CopySide::Finish, false), 1, 3),
+        (step(CardCopy::OneSide, CopySide::Single, false), 0, 4),
+    ] {
+        app.sim.set(|o| o.glass = glass);
+        let id = app.engine.start_copy(request.clone()).unwrap();
+        let (last, _) = app.finish(&id).await;
+        assert_eq!(last.phase, JobPhase::Done, "{request:?} {:?}", last.error);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(printed(&app.sim).len(), jobs, "{request:?}");
+    }
+    // Only the corner of the glass is scanned, and nothing is kept.
+    assert!(app.sim.scan_commands().iter().filter(|c| c.starts_with('X')).all(|c| c.contains("R=600,600")));
+    assert_eq!(std::fs::read_dir(app.dir.join("cache/scans")).unwrap().count(), 0);
+    // The front that was kept is what finishes, not what lies on the glass by then.
+    let jobs = printed(&app.sim);
+    assert!(jobs[2] == jobs[3], "the front of both sides differs from the front alone");
+}
+
 /// What comes out of a copy is the page on the glass, whatever was printed or stopped before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_is_never_an_earlier_print() {
@@ -297,6 +336,7 @@ async fn a_copy_is_never_an_earlier_print() {
         quality: PrintQuality::Normal,
         darkness: 0,
         zoom_percent: 100,
+        card: None,
         side: CopySide::Single,
         turned: false,
     };
@@ -354,6 +394,7 @@ async fn copying_both_sides_in_three_steps() {
         quality: PrintQuality::Normal,
         darkness: 0,
         zoom_percent: 100,
+        card: None,
         side,
         turned,
     };
@@ -391,6 +432,12 @@ async fn a_printer_that_takes_no_connection_is_busy_not_off() {
     (app.engine, app.events) = Engine::new(config);
     app.engine.set_visible(false);
     app.engine.select_printer(app.engine.settings().printer.unwrap()).unwrap();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    assert_eq!(app.finish(&id).await.0.error.unwrap().code, ErrorCode::Busy);
+    // The same when it is known to be on, and is therefore not woken up first.
+    app.engine.set_visible(true);
+    app.engine.refresh_status();
+    app.next(Duration::from_secs(10), |e| matches!(e, Event::Status(s) if s.state == DeviceState::Ready).then_some(())).await;
     let id = app.engine.start_print(app.print_request()).unwrap();
     assert_eq!(app.finish(&id).await.0.error.unwrap().code, ErrorCode::Busy);
 }

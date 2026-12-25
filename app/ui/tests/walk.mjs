@@ -252,6 +252,49 @@ async function many(size, letters) {
   await d.page.waitForSelector('[data-act=start-print] >> visible=true');
   await d.page.close();
 
+  // An identity card: two scans, one page, and never a word about putting paper back.
+  const i = await say('scenario=ready');
+  await nav(i.page, 'copy');
+  await i.page.click('[data-act=copy-card]');
+  await i.page.waitForTimeout(600);
+  await free(i, `${tag}-card`);
+  if (narrow(size)) await i.page.click('[data-chip=layout]');
+  await i.page.waitForTimeout(300);
+  await free(i, `${tag}-card-layout`);
+  await shut(i.page);
+  const ikeys = await anchors(i.page);
+  await start(i.page, 'start-copy');
+  await i.page.waitForSelector('dialog [data-act=copy-go]');
+  await i.page.waitForTimeout(400);
+  await free(i, `${tag}-card-turn`);
+  if (!/證件翻面/.test(await i.page.innerText('dialog'))) problems.push(`${tag}: does not say to turn the card`);
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('.pct');
+  await free(i, `${tag}-card-2`);
+  await stays(i, `${tag}-card-2`, ikeys);
+  await i.page.waitForSelector('[data-act=start-copy] >> visible=true');
+  if (await i.page.isVisible('dialog')) problems.push(`${tag}: asks for paper after a card on one page`);
+  // The other two ways, and back to paper.
+  const pick = async (title) => {
+    if (narrow(size)) await i.page.click('[data-chip=layout]');
+    await i.page.click(`label:has-text("${title}") >> visible=true`);
+    await shut(i.page);
+  };
+  await pick('只印一面');
+  await start(i.page, 'start-copy');
+  await i.page.waitForSelector('.pct');
+  if (await i.page.isVisible('[data-act=copy-step]')) problems.push(`${tag}: one side of a card has steps`);
+  await i.page.click('.strip .act');
+  await pick('正反兩面');
+  await start(i.page, 'start-copy');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('dialog >> text=不要翻面');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('[data-act=start-copy] >> visible=true');
+  await i.page.click('[data-act=copy-paper]');
+  await i.page.waitForSelector('text=把原稿放上玻璃');
+  await i.page.close();
+
   // What was stopped does not come out in place of the copy.
   const o = await open(size, 'speed=2&scenario=ready&pages=6&pick=舊檔.pdf', letters);
   const old = () => o.page.evaluate(() => /列印/.test(document.querySelector('.strip:not(.cancelled)')?.innerText ?? ''));

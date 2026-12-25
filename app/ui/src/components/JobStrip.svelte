@@ -1,6 +1,6 @@
 <!-- What the machine is doing for us right now. Stays out of the way and never blocks anything. -->
 <script lang="ts">
-  import { copyDoing, copyStepCopy, errorCopy, jobKindCopy, jobLine, jobTitle, statusCopy, stepsOf } from '../lib/copy';
+  import { copyDoing, copyTurn, errorCopy, jobKindCopy, jobLine, jobTitle, statusCopy, stepsOf } from '../lib/copy';
   import { app, isFinal } from '../lib/store.svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
@@ -14,13 +14,13 @@
   /** Between two sides the machine is done but the user is not. */
   const turn = $derived(
     job?.phase !== 'done' ? null
-    : job.kind === 'copy' && app.copying && !app.copying.job ? { text: copyStepCopy[app.copying.step].before, go: () => (app.go('copy'), (app.copying!.ask = true)) }
+    : job.kind === 'copy' && app.copying && !app.copying.job ? { text: copyTurn(app.copying.step, app.copying.request.card).before, go: () => (app.go('copy'), (app.copying!.ask = true)) }
     : job.kind === 'print' && app.batch?.left[0]?.reload && !app.batch.failed ? { text: '第一面印好了，把紙放回紙匣', go: () => (app.go('print'), (app.batch!.ask = true)) }
     : null,
   );
   /** Which part of something longer it is. */
   const doing = $derived.by(() => {
-    if (job?.kind === 'copy' && app.copying?.job === job.id) return copyDoing(app.copying.step, app.copying.scanned).text;
+    if (job?.kind === 'copy' && app.copying?.job === job.id) return copyDoing(app.copying.step, app.copying.scanned, app.copying.request.card).text;
     const b = app.batch;
     if (!job || !b?.jobs.includes(job.id)) return '';
     return b.left[0]?.reload ? '第一面' : b.sent.at(-1)?.reload ? '第二面' : '';

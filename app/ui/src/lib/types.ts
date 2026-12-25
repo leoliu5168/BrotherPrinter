@@ -155,9 +155,13 @@ export interface CopyRequest {
   darkness: number;
   /** 25..=400 */
   zoomPercent: number;
+  /** An identity card instead of a sheet: where its two sides go. */
+  card: CardCopy | null;
   side: CopySide;
   turned: boolean;
 }
+
+export type CardCopy = 'onePage' | 'bothSides' | 'oneSide';
 
 /** What the user sets; the steps for both sides are up to the app. */
 export type CopySettings = Omit<CopyRequest, 'side' | 'turned'>;

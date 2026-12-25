@@ -12,6 +12,7 @@ import type {
   SaveFormat,
   Sides,
   CopySide,
+  CardCopy,
   FitMode,
   FixId,
   JobKind,
@@ -434,16 +435,25 @@ export const sidesCopy = {
   short: { title: '短邊翻', hint: '像月曆往上翻，橫式簡報用這個' },
 } satisfies Record<Sides, Said>;
 
-/** Two-sided copying: both sides are scanned first, then both are printed. */
-export const copyStepCopy = {
-  front: { doing: '掃第一面', before: '', go: '' },
-  back: { doing: '掃第二面', before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面' },
-  finish: { doing: '印另一面', before: '一面印好了，把紙放回去印另一面', go: '放好了，印另一面' },
-} satisfies Record<Exclude<CopySide, 'single'>, { doing: string; before: string; go: string }>;
+type Step = Exclude<CopySide, 'single'>;
 
-/** The second step scans and then prints. Four things happen, so four are told. */
-export function copyDoing(step: Exclude<CopySide, 'single'>, scanned: boolean): { text: string; nth: number } {
-  if (step === 'front') return { text: '掃第一面', nth: 1 };
-  if (step === 'finish') return { text: '印另一面', nth: 4 };
-  return scanned ? { text: '兩面都掃好了，先印一面', nth: 3 } : { text: '掃第二面', nth: 2 };
+/** Between two steps the user has something to do: what, and the key for "done". */
+export function copyTurn(step: Step, card: CardCopy | null): { before: string; go: string } {
+  if (step === 'back') return card ? { before: '正面掃好了，把證件翻面', go: '翻好了，掃背面' } : { before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面' };
+  return { before: '一面印好了，把紙放回去印另一面', go: '放好了，印另一面' };
 }
+
+/** What a step does. Both sides are scanned first; the second step scans and then prints. */
+export function copyDoing(step: Step, scanned: boolean, card: CardCopy | null): { text: string; nth: number } {
+  if (step === 'front') return { text: card ? '掃正面' : '掃第一面', nth: 1 };
+  if (step === 'finish') return { text: '印另一面', nth: 4 };
+  if (!scanned) return { text: card ? '掃背面' : '掃第二面', nth: 2 };
+  return { text: card === 'onePage' ? '正反面都掃好了，正在印' : '兩面都掃好了，先印一面', nth: 3 };
+}
+export const copySteps = (card: CardCopy | null) => (card === 'onePage' ? 3 : 4);
+
+export const cardCopy = {
+  onePage: { title: '同一面', hint: '正反面上下排在同一面，不用放紙，最常用' },
+  bothSides: { title: '正反兩面', hint: '背面正好印在正面後方，中途要放一次紙' },
+  oneSide: { title: '只印一面', hint: '只要一面時用，例如健保卡' },
+} satisfies Record<CardCopy, Said>;

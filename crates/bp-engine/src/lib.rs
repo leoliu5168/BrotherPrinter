@@ -1,5 +1,6 @@
 //! Job manager and orchestration, independent of Tauri so it can be tested headless.
 
+mod card;
 mod documents;
 mod jobs;
 mod pages;
@@ -631,7 +632,19 @@ impl Inner {
             }
             return Ok(());
         }
-        let result = self.print_original(request, &path, dpi, ctx).await;
+        // Both sides of a card on one page: the front goes with the back.
+        let front = match request.card {
+            Some(CardCopy::OnePage) if request.side == CopySide::Back => {
+                let kept = lock(&self.copy_front).clone();
+                Some(kept.ok_or_else(|| AppError::new(ErrorCode::Internal, "the front has not been scanned"))?)
+            }
+            _ => None,
+        };
+        let result = self.print_original(request, front.as_ref(), &path, dpi, ctx).await;
+        if let (Some((front, _)), Ok(())) = (&front, &result) {
+            lock(&self.copy_front).take();
+            let _ = tokio::fs::remove_file(front).await;
+        }
         if request.side == CopySide::Finish && result.is_err() {
             // For another try, for instance after a paper jam.
             *lock(&self.copy_front) = Some((path, dpi));
@@ -643,9 +656,10 @@ impl Inner {
 
     async fn scan_original(self: &Arc<Self>, request: &CopyRequest, ctx: &JobCtx) -> Result<(PathBuf, u16)> {
         let scan = ScanRequest {
-            dpi: if request.quality == PrintQuality::Fine { 600 } else { 300 },
+            // The letters on a card are tiny, and so is the part of the glass that is scanned.
+            dpi: if request.quality == PrintQuality::Fine || request.card.is_some() { 600 } else { 300 },
             color: ScanColor::Gray,
-            paper: request.paper,
+            paper: if request.card.is_some() { PaperSize::A6 } else { request.paper },
             brightness: 50,
             contrast: 50,
             route: ScanRoute::Auto,
@@ -659,10 +673,22 @@ impl Inner {
         Ok((page.path, page.dpi))
     }
 
-    async fn print_original(self: &Arc<Self>, request: &CopyRequest, path: &Path, dpi: u16, ctx: &JobCtx) -> Result<()> {
+    async fn print_original(
+        self: &Arc<Self>,
+        request: &CopyRequest,
+        front: Option<&(PathBuf, u16)>,
+        path: &Path,
+        dpi: u16,
+        ctx: &JobCtx,
+    ) -> Result<()> {
         ctx.report(JobPhase::Processing, None, None, None);
-        let path = path.to_path_buf();
-        let gray = blocking(move || pages::decode_gray(&path, dpi)).await?;
+        let sides: Vec<_> = front.cloned().into_iter().chain([(path.to_path_buf(), dpi)]).collect();
+        let (card, paper) = (request.card.is_some(), request.paper);
+        let gray = blocking(move || {
+            let mut pages = sides.iter().map(|(path, dpi)| pages::decode_gray(path, *dpi)).collect::<Result<Vec<_>>>()?;
+            Ok(if card { card::lay_out(&pages, paper) } else { pages.remove(0) })
+        })
+        .await?;
         let options = PrintOptions {
             paper: request.paper,
             quality: request.quality,
@@ -678,7 +704,11 @@ impl Inner {
         let printer = self.require_printer()?;
         let target = (printer.ip, self.ports.raw).into();
         let ctx = &self.with_paper(printer.ip, ctx);
-        let result = bp_print::print_gray(target, gray, "Copy", &options, request.zoom_percent.clamp(25, 400), ctx).await;
+        let result = if card {
+            bp_print::print_laid_out(target, gray, "Copy", &options, ctx).await
+        } else {
+            bp_print::print_gray(target, gray, "Copy", &options, request.zoom_percent.clamp(25, 400), ctx).await
+        };
         self.finish_print(printer.ip, result, ctx).await
     }
 
@@ -769,7 +799,10 @@ impl Inner {
             AlertCode::NoToner => Some(ErrorCode::NoToner),
             _ => None,
         });
-        Err(AppError { code: code.unwrap_or(error.code), detail: error.detail })
+        // It answers, only not to a print: "switch it on" would be wrong advice.
+        let answers = !matches!(status.state, DeviceState::Offline | DeviceState::Unknown);
+        let busy = (error.code == ErrorCode::Unreachable && answers).then_some(ErrorCode::Busy);
+        Err(AppError { code: code.or(busy).unwrap_or(error.code), detail: error.detail })
     }
 
     async fn report(self: &Arc<Self>) -> String {
