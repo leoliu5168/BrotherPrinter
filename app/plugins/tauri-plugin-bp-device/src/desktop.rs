@@ -1,10 +1,14 @@
 //! No phone here.
-use crate::{unsupported, DeviceEvent, WifiInfo};
-use bp_types::Result;
+use crate::{DeviceEvent, WifiInfo};
+use bp_types::{AppError, ErrorCode, Result};
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use tauri::plugin::PluginApi;
 use tauri::{AppHandle, Runtime};
+
+fn unsupported<T>() -> Result<T> {
+    Err(AppError::new(ErrorCode::NotSupportedHere, "Android only"))
+}
 
 pub struct Device<R: Runtime>(PhantomData<fn() -> R>);
 

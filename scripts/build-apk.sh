@@ -11,7 +11,7 @@
 set -euo pipefail
 
 NDK_VERSION=28.2.13676358
-BUILD_TOOLS=36.1.0
+BUILD_TOOLS=36.0.0 # the version Gradle would fetch by itself
 PLATFORM=android-36
 CMDLINE_TOOLS=commandlinetools-linux-17093898_latest.zip
 CMDLINE_TOOLS_SHA1=004febf4fc1c08a429c3a8bb9811ce5b48c69652
@@ -65,7 +65,7 @@ if ((${#missing[@]})); then
   done
 fi
 if command -v rustup >/dev/null; then
-  rustup target list --installed | grep -qx aarch64-linux-android || rustup target add aarch64-linux-android
+  grep -qx aarch64-linux-android < <(rustup target list --installed) || rustup target add aarch64-linux-android
 fi
 
 step "Android project"

@@ -27,11 +27,18 @@ edit(
   ['targetSdk', /targetSdk = \d+/, 'targetSdk = 36'],
 );
 
-// Changing the font or display size must not restart the page and lose the scanned pages.
+// Every change that would otherwise throw the activity away and with it the page and the scans in
+// it: font and display size, a new wallpaper (assetsPaths: it brings new system colours), a
+// keyboard that is connected, another SIM card.
+const survived = [
+  'mcc', 'mnc', 'locale', 'layoutDirection', 'touchscreen', 'keyboard', 'keyboardHidden', 'navigation', 'orientation',
+  'screenLayout', 'screenSize', 'smallestScreenSize', 'density', 'uiMode', 'colorMode', 'fontScale', 'fontWeightAdjustment',
+  'grammaticalGender', 'assetsPaths',
+];
 edit(`${main}/AndroidManifest.xml`, [
   'configChanges',
   /android:configChanges="([^"]*)"/,
-  (_, list) => `android:configChanges="${[...new Set([...list.split('|'), 'density', 'fontScale', 'layoutDirection'])].join('|')}"`,
+  (_, list) => `android:configChanges="${[...new Set([...list.split('|'), ...survived])].join('|')}"`,
 ]);
 
 // The colours of the first screen, so that nothing flashes while the page loads.

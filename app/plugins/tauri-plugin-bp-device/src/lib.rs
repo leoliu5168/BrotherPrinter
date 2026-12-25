@@ -2,7 +2,7 @@
 //!
 //! The API is the same everywhere; on a desktop every call answers `NotSupportedHere` or does
 //! nothing, so callers need no `cfg`.
-use bp_types::{AppError, ErrorCode, Result, WifiLink};
+use bp_types::WifiLink;
 use std::path::PathBuf;
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::{Manager, Runtime};
@@ -11,6 +11,8 @@ use tauri::{Manager, Runtime};
 mod desktop;
 #[cfg(target_os = "android")]
 mod mobile;
+#[cfg(any(target_os = "android", test))]
+mod wire;
 #[cfg(not(target_os = "android"))]
 use desktop as imp;
 #[cfg(target_os = "android")]
@@ -33,10 +35,6 @@ pub enum DeviceEvent {
     Incoming(Vec<PathBuf>),
     /// The app came to the front or left it.
     Visible(bool),
-}
-
-fn unsupported<T>() -> Result<T> {
-    Err(AppError::new(ErrorCode::NotSupportedHere, "Android only"))
 }
 
 pub trait DeviceExt<R: Runtime> {
