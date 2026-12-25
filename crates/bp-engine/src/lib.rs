@@ -61,6 +61,8 @@ pub(crate) struct Inner {
     /// The machine does one thing at a time; jobs queue here in order.
     device: Arc<Semaphore>,
     status: Mutex<Option<PrinterStatus>>,
+    /// What the scanner said when we did not understand it; goes into the report.
+    scan_trouble: Mutex<Option<String>>,
     visible: watch::Sender<bool>,
     poll_now: Notify,
     discovery: Mutex<Option<CancellationToken>>,
@@ -95,6 +97,7 @@ impl Engine {
             documents: Documents::new(config.cache_dir.join("documents")),
             device: Arc::new(Semaphore::new(1)),
             status: Mutex::new(None),
+            scan_trouble: Mutex::new(None),
             visible: watch::channel(true).0,
             poll_now: Notify::new(),
             discovery: Mutex::new(None),
@@ -520,7 +523,13 @@ impl Inner {
     async fn scan_to(self: &Arc<Self>, request: &ScanRequest, dir: &Path, ctx: &JobCtx) -> Result<Vec<ScannedPage>> {
         let ip = self.ready_address(ctx).await?;
         if request.route != ScanRoute::OsDriver {
-            match bp_net::scan(ip, self.ports, request, dir, ctx).await {
+            let scanned = bp_net::scan(ip, self.ports, request, dir, ctx).await;
+            if let Err(e) = &scanned {
+                if e.code != ErrorCode::Cancelled {
+                    *lock(&self.scan_trouble) = Some(format!("{:?} {} dpi: {e}", request.color, request.dpi));
+                }
+            }
+            match scanned {
                 Ok(pages) => return Ok(pages),
                 // Only fall back when the direct protocol itself is the problem.
                 Err(e)
@@ -608,6 +617,9 @@ impl Inner {
                 out.push_str(&bp_net::capture_report(p.ip, self.ports, network.host.ssid.as_deref()).await);
             }
             None => out.push_str("printer: none selected\n"),
+        }
+        if let Some(trouble) = &*lock(&self.scan_trouble) {
+            let _ = writeln!(out, "[last failed scan]\n{trouble}");
         }
         out
     }

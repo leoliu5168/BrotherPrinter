@@ -81,6 +81,8 @@ pub struct Options {
     pub scan_fault: ScanFault,
     /// Highest resolution across and down; (0, 0) hangs up when asked for more than 600.
     pub optical: (u32, u32),
+    /// The reply to `ESC I` begins with a status byte, as on the real machine. Older ones have none.
+    pub info_status: bool,
     /// Time for a whole page.
     pub scan_time: Duration,
     /// Accept print data and then stop reading.
@@ -102,7 +104,8 @@ impl Default for Options {
             reports_percent: true,
             records: ScanRecords::JpegLong,
             scan_fault: ScanFault::None,
-            optical: (1200, 1200),
+            optical: (600, 600),
+            info_status: true,
             scan_time: Duration::from_millis(100),
             stall_print: false,
         }

@@ -166,7 +166,10 @@ class Store {
     const old = this.jobs[at];
     const view: JobView = { ...update, since: old?.phase === update.phase ? old.since : Date.now() };
     if (at >= 0) this.jobs[at] = view;
-    else this.jobs.push(view);
+    else {
+      // An old failure must not come back once the next job is through.
+      this.jobs = [...this.jobs.filter((j) => !isFinal(j)), view];
+    }
     if (isFinal(update)) {
       if (update.kind === 'scan' && update.scanned.length) {
         this.pages.push(...update.scanned);

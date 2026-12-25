@@ -174,8 +174,8 @@ async function tour(size, theme) {
     await c.page.press('[aria-label="PDF 密碼"]', 'Enter');
     await c.page.waitForSelector('.paper img');
     await nav(c.page, 'scan');
-    await c.page.selectOption('#dpi', '1200');
-    await look(c, `${tag}-scan-1200`);
+    await c.page.selectOption('#dpi', '600');
+    await look(c, `${tag}-scan-600`);
     await c.page.click('text=黑白文字');
     if ((await c.page.inputValue('#dpi')) !== '600') problems.push(`${size}: text mode above 600 dpi`);
     await c.close();

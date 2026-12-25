@@ -230,14 +230,13 @@ export const scanColorCopy = {
   blackWhite: { title: '黑白文字', hint: '只有文字，檔案最小' },
 } satisfies Record<ScanColor, Said>;
 
-/** Up to what the scanner's sensor and stepper can do. */
+/** Up to what the machine agrees to: asked for 1200 dpi, a DCP-1610W answers 600. */
 export const dpiCopy: { dpi: number; title: string; hint: string }[] = [
   { dpi: 100, title: '最小檔案', hint: '只在螢幕上看，掃描最快' },
   { dpi: 150, title: '快速', hint: '傳給別人在螢幕上看' },
   { dpi: 200, title: '一般', hint: '文字清楚，檔案小' },
   { dpi: 300, title: '文件（建議）', hint: '清楚好讀，也適合再印出來' },
-  { dpi: 600, title: '照片', hint: '細節最多的實用選擇，掃描較慢、檔案較大' },
-  { dpi: 1200, title: '機器上限', hint: '底片、郵票等小東西才需要。掃一頁 A4 可能要好幾分鐘' },
+  { dpi: 600, title: '照片（機器上限）', hint: '細節最多，掃描較慢、檔案較大' },
 ];
 /** Text mode works on the whole page at once, which above this takes too much memory. */
 export const MAX_TEXT_DPI = 600;

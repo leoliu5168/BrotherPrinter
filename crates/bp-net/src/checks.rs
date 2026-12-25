@@ -280,6 +280,8 @@ pub async fn report(ip: IpAddr, ports: Ports, host_ssid: Option<&str>) -> String
     tokio::time::sleep(Duration::from_millis(800)).await;
     for (mode, dpi) in [("CGRAY", "300,300"), ("GRAY64", "300,300"), ("CGRAY", "1200,1200"), ("CGRAY", "600,1200")] {
         out.push_str(&handshake(ip, ports.scan, mode, dpi).await);
+        // Quick connections one after the other are refused.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
 
