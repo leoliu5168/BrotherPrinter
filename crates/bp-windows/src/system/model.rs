@@ -56,6 +56,20 @@ impl Model {
         known.then_some("Brother Laser Type1 Class Driver")
     }
 
+    /// The hardware id under which Brother's scanner driver knows the machine on the network, from
+    /// its brimm14a.inf. The numbers are the machines' USB product ids.
+    pub fn network_scanner_id(&self) -> Option<&'static str> {
+        Some(match self.as_str() {
+            "DCP-1610W" => "VID_04F9&PID_035B&NETSCN",
+            "DCP-1610NW" => "VID_04F9&PID_035C&NETSCN",
+            "MFC-1910W" => "VID_04F9&PID_035D&NETSCN",
+            "MFC-1910NW" => "VID_04F9&PID_035E&NETSCN",
+            "DCP-1618W" => "VID_04F9&PID_0360&NETSCN",
+            "MFC-1919NW" => "VID_04F9&PID_0361&NETSCN",
+            _ => return None,
+        })
+    }
+
     pub fn has_class_driver(&self) -> bool {
         self.class_driver().is_some()
     }

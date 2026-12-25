@@ -14,11 +14,11 @@
 use super::super::fetch::{Cabinet, Downloads, Problem};
 use super::super::model::{Model, CLASS_DRIVER};
 use super::super::package::{
-    self, has_extension, looks_like_package, search, unpack_driver, Archive, Found, Kind, Slice, Wanted, Zip,
+    self, has_extension, looks_like_package, search, unpack_driver, Archive, Found, Kind, Part, Slice, Wanted, Zip,
 };
 use super::super::task::{is_local_inf, is_published_inf, Source};
 use super::{
-    arch, capped, elevate, error, file_error, microsoft, spooler, system_dir, trust, windows_build, windows_dir, TempDir, Wide,
+    arch, capped, elevate, error, file_error, microsoft, spooler, system_dir, this_windows, trust, windows_dir, TempDir, Wide,
 };
 use bp_types::{AppError, CancellationToken, ErrorCode, Result};
 use std::fs::File;
@@ -30,9 +30,8 @@ use std::time::{Duration, Instant};
 use windows::core::PWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::{WaitForSingleObject, CREATE_NO_WINDOW};
-use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows::Win32::UI::Shell::FOLDERID_Downloads;
 
 /// A driver that `task::Setup` can install.
 pub struct Driver {
@@ -59,8 +58,21 @@ fn missing(model: &Model) -> AppError {
     AppError::new(ErrorCode::DriverMissing, format!("no driver for {} on {:?} Windows", model.as_str(), arch()))
 }
 
-fn wanted(model: &Model) -> Wanted<'_> {
-    Wanted { model, arch: arch(), build: windows_build() }
+/// What is looked for, in a form that can move to another thread.
+#[derive(Clone)]
+pub struct Need {
+    pub part: Part,
+    pub model: Model,
+}
+
+impl Need {
+    pub fn printer(model: &Model) -> Self {
+        Self { part: Part::Printer, model: model.clone() }
+    }
+}
+
+fn wanted(need: &Need) -> Wanted<'_> {
+    Wanted { part: need.part, model: &need.model, windows: this_windows() }
 }
 
 /// What the user should read while this takes long.
@@ -94,9 +106,9 @@ pub async fn find(
         other => other,
     };
     if let Some(path) = chosen {
-        let (m, file) = (model.clone(), path.to_path_buf());
+        let (need, file) = (Need::printer(model), path.to_path_buf());
         // What the user pointed at is taken seriously: its problems are reported.
-        match search_for(cancel, move || open_chosen(&file, &m)).await? {
+        match search_for(cancel, move || open_chosen(&file, &need)).await? {
             Some(driver) if !driver.is_class_driver() => return Ok(driver),
             Some(driver) => spare = spare.or(Some(driver)),
             None if has_extension(path, "exe") => {
@@ -109,14 +121,14 @@ pub async fn find(
             None => {}
         }
     }
-    let m = model.clone();
-    match search_for(cancel, move || Ok(in_downloads(&m))).await? {
+    let need = Need::printer(model);
+    match search_for(cancel, move || Ok(in_downloads(&need))).await? {
         Some(driver) if !driver.is_class_driver() => return Ok(driver),
         other => spare = spare.or(other),
     }
     let mut failure = NotFound::from(missing(model));
     if let Some(file) = downloads.exact {
-        match from_microsoft(model, file, cancel, say).await {
+        match from_microsoft(Need::printer(model), file, cancel, say).await {
             Err(e) if e.error.code == ErrorCode::DriverMissing => failure = e,
             other => return other,
         }
@@ -124,8 +136,38 @@ pub async fn find(
     let offline = matches!(failure.download, Some(Problem::Offline(_)));
     match (spare, downloads.class) {
         (Some(driver), _) => Ok(driver),
-        (None, Some(file)) if !offline => from_microsoft(model, file, cancel, say).await,
+        (None, Some(file)) if !offline => from_microsoft(Need::printer(model), file, cancel, say).await,
         _ => Err(failure),
+    }
+}
+
+/// The scanner's driver, once the printer's has been found: in the same package, in Windows, or at
+/// Microsoft. Ok(None): there is none for this Windows.
+pub async fn for_scanner(
+    model: &Model,
+    printer: &Driver,
+    downloads: Downloads,
+    cancel: &CancellationToken,
+    say: Say<'_>,
+) -> Result<Option<Driver>, NotFound> {
+    let need = Need { part: Part::Scanner, model: model.clone() };
+    let (wish, beside) = (need.clone(), printer.source.clone());
+    let near = move || {
+        if let Source::Package(inf) = &beside {
+            let folder = Path::new(inf).parent();
+            if let Some(found) = folder.and_then(|f| search(f, 3, wanted(&wish), true)) {
+                return from_found(found, None).map(Some);
+            }
+        }
+        Ok(in_store(&wish))
+    };
+    if let Some(driver) = search_for(cancel, near).await? {
+        return Ok(Some(driver));
+    }
+    // Only the exact package has it. If the printer had to do with less, that one was not to be had.
+    match downloads.exact.filter(|_| !printer.is_class_driver()) {
+        Some(file) => from_microsoft(need, file, cancel, say).await.map(Some),
+        None => Ok(None),
     }
 }
 
@@ -141,7 +183,7 @@ async fn search_for(
 
 /// Downloads one of Microsoft's files and unpacks it.
 async fn from_microsoft(
-    model: &Model,
+    need: Need,
     file: &'static Cabinet,
     cancel: &CancellationToken,
     say: Say<'_>,
@@ -151,7 +193,7 @@ async fn from_microsoft(
     let progress = |percent: u32| say(&format!("正在從 Microsoft 下載驅動程式（{size}）{percent}%"));
     let failed = |problem: Problem| {
         tracing::warn!("no driver from Microsoft: {problem:?}");
-        let mut error = missing(model);
+        let mut error = missing(&need.model);
         error.detail = format!("{}; {} gave {problem:?}", error.detail, file.url);
         NotFound { error, download: Some(problem) }
     };
@@ -160,9 +202,9 @@ async fn from_microsoft(
         Err(Some(problem)) => return Err(failed(problem)),
         Err(None) => return Err(AppError::cancelled().into()),
     };
-    let m = model.clone();
+    let wanted = need.clone();
     // The download is deleted when this closure ends; what is needed has been unpacked by then.
-    match search_for(cancel, move || unpack(&fetched.path, &m)).await? {
+    match search_for(cancel, move || unpack(&fetched.path, &wanted)).await? {
         Some(driver) => Ok(driver),
         None => Err(failed(Problem::Other("the file could not be unpacked".into()))),
     }
@@ -175,8 +217,8 @@ async fn in_windows(model: &Model) -> Option<Driver> {
     if installed.as_ref().is_some_and(|d| !d.is_class_driver()) {
         return installed;
     }
-    let m = model.clone();
-    let stored = capped(Duration::from_secs(20), move || Ok(in_store(&m))).await.ok().flatten();
+    let need = Need::printer(model);
+    let stored = capped(Duration::from_secs(20), move || Ok(in_store(&need))).await.ok().flatten();
     installed.into_iter().chain(stored).min_by_key(|driver| driver.rank)
 }
 
@@ -195,14 +237,14 @@ pub fn installed(model: &Model) -> Result<Option<(u8, String)>> {
 /// Windows lists every package in its driver store in its INF folder: its own under their names,
 /// added ones as `oem<number>.inf`. The names say nothing reliable, so the files are read; most
 /// are out after one look for the maker's name.
-pub fn in_store(model: &Model) -> Option<Driver> {
+pub fn in_store(need: &Need) -> Option<Driver> {
     let folder = windows_dir().join("INF");
     let names = std::fs::read_dir(&folder).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok());
     let published = names.map(|n| n.to_ascii_lowercase()).filter(|n| is_published_inf(n));
     let found = published.filter_map(|name| {
         let path = folder.join(&name);
         package::mentions(&std::fs::read(&path).ok()?, "Brother").then_some(())?;
-        let found = package::read_inf(&path, wanted(model), false)?;
+        let found = package::read_inf(&path, wanted(need), false)?;
         Some((found.rank, found.driver, name))
     });
     let (rank, driver, inf) = found.min()?;
@@ -254,38 +296,34 @@ fn copy_folder(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
 }
 
 /// Ok(None): readable, but no driver for this machine in it.
-pub fn open_chosen(path: &Path, model: &Model) -> Result<Option<Driver>> {
+pub fn open_chosen(path: &Path, need: &Need) -> Result<Option<Driver>> {
     let info = std::fs::metadata(path).map_err(|e| file_error(path, &e))?;
     if info.is_dir() {
-        return match search(path, 8, wanted(model), true) {
+        return match search(path, 8, wanted(need), true) {
             Some(found) => from_found(found, None).map(Some),
             // The folder may hold the download itself.
-            None => Ok(packages_in(path, model).into_iter().find_map(|p| unpack(&p, model).ok().flatten())),
+            None => Ok(packages_in(path, &need.model).into_iter().find_map(|p| unpack(&p, need).ok().flatten())),
         };
     }
     if has_extension(path, "inf") {
-        let found = package::read_inf(path, wanted(model), true);
+        let found = package::read_inf(path, wanted(need), true);
         // The right file in the wrong place: Brother puts one INF per device kind side by side.
-        let found = found.or_else(|| search(path.parent()?, 2, wanted(model), true));
+        let found = found.or_else(|| search(path.parent()?, 2, wanted(need), true));
         return found.map(|f| from_found(f, None)).transpose();
     }
-    unpack(path, model)
+    unpack(path, need)
 }
 
-fn in_downloads(model: &Model) -> Option<Driver> {
+fn in_downloads(need: &Need) -> Option<Driver> {
     let folder = downloads_folder()?;
     // Unpacked by the user already, or still packed.
-    search(&folder, 5, wanted(model), true)
+    search(&folder, 5, wanted(need), true)
         .and_then(|found| from_found(found, None).ok())
-        .or_else(|| packages_in(&folder, model).into_iter().find_map(|path| unpack(&path, model).ok().flatten()))
+        .or_else(|| packages_in(&folder, &need.model).into_iter().find_map(|path| unpack(&path, need).ok().flatten()))
 }
 
 pub fn downloads_folder() -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok()?;
-    let folder = std::ffi::OsString::from_wide(unsafe { path.as_wide() }).into();
-    unsafe { CoTaskMemFree(Some(path.0.cast())) };
-    Some(folder)
+    super::known_folder(&FOLDERID_Downloads)
 }
 
 /// Files that look like Brother's package, newest first.
@@ -306,20 +344,20 @@ fn packages_in(folder: &Path, model: &Model) -> Vec<PathBuf> {
 // ---------------------------------------------------------------- packages ---
 
 /// Opens Brother's .exe, a .zip or a .cab. Ok(None) when it holds no driver for us that we could get at.
-fn unpack(path: &Path, model: &Model) -> Result<Option<Driver>> {
+fn unpack(path: &Path, need: &Need) -> Result<Option<Driver>> {
     let mut file = trust::lock(path)?;
     let temp = TempDir::new()?;
     let found = if has_extension(path, "zip") {
         // Not signed as a whole; Windows checks the driver's own signed catalog later.
         let mut zip = Zip::open(&file)
             .ok_or_else(|| AppError::new(ErrorCode::CorruptFile, format!("{} is not a complete ZIP file", path.display())))?;
-        unpack_archive(&mut zip, &temp.0, model)
+        unpack_archive(&mut zip, &temp.0, need)
     } else if has_extension(path, "cab") {
         // How Microsoft's Update Catalog hands out drivers. The same goes for the signature.
-        unpack_archive(&mut Cab(path), &temp.0, model)
+        unpack_archive(&mut Cab(path), &temp.0, need)
     } else if has_extension(path, "exe") {
         trust::require_brother(path, &file)?;
-        unpack_exe(&mut file, &temp.0, model)
+        unpack_exe(&mut file, &temp.0, need)
     } else {
         return Err(AppError::new(ErrorCode::UnsupportedFile, "expected a folder, .inf, .zip, .cab or Brother's .exe"));
     };
@@ -333,10 +371,10 @@ fn unpack(path: &Path, model: &Model) -> Result<Option<Driver>> {
     }
 }
 
-pub fn unpack_exe(file: &mut File, dest: &Path, model: &Model) -> io::Result<Option<Found>> {
+pub fn unpack_exe(file: &mut File, dest: &Path, need: &Need) -> io::Result<Option<Found>> {
     if let Some(range) = package::payload(file)? {
         if let Some(mut zip) = Zip::open(Slice::new(&*file, range)) {
-            return unpack_archive(&mut zip, dest, model);
+            return unpack_archive(&mut zip, dest, need);
         }
     }
     let Some((kind, range)) = package::find_archive(file)? else { return Ok(None) };
@@ -345,30 +383,30 @@ pub fn unpack_exe(file: &mut File, dest: &Path, model: &Model) -> io::Result<Opt
     file.seek(SeekFrom::Start(0))?;
     io::copy(&mut Slice::new(&*file, range), &mut File::create(&packed)?)?;
     let found = match kind {
-        Kind::Cab => unpack_archive(&mut Cab(&packed), dest, model),
+        Kind::Cab => unpack_archive(&mut Cab(&packed), dest, need),
         Kind::SevenZip => {
             // Windows 11's tar reads 7-Zip; on Windows 10 it fails and Brother's installer is next.
             let all = dest.join("all");
             std::fs::create_dir(&all)?;
             run(Command::new(system_dir().join("tar.exe")).arg("-xf").arg(&packed).arg("-C").arg(&all))?;
-            search(&all, 12, wanted(model), true).map_or_else(|| from_msi(&all, dest, model), |f| Ok(Some(f)))
+            search(&all, 12, wanted(need), true).map_or_else(|| from_msi(&all, dest, need), |f| Ok(Some(f)))
         }
     };
     let _ = std::fs::remove_file(&packed);
     found
 }
 
-fn unpack_archive(archive: &mut dyn Archive, dest: &Path, model: &Model) -> io::Result<Option<Found>> {
-    if let Some(found) = unpack_driver(archive, dest, wanted(model))? {
+fn unpack_archive(archive: &mut dyn Archive, dest: &Path, need: &Need) -> io::Result<Option<Found>> {
+    if let Some(found) = unpack_driver(archive, dest, wanted(need))? {
         return Ok(Some(found));
     }
     let all = dest.join("msi");
     archive.unpack(&|name| [".msi", ".cab"].iter().any(|e| name.to_ascii_lowercase().ends_with(e)), &all)?;
-    from_msi(&all, dest, model)
+    from_msi(&all, dest, need)
 }
 
 /// Brother's full packages hold one .msi per printer family, `brprm...` for these machines.
-fn from_msi(folder: &Path, dest: &Path, model: &Model) -> io::Result<Option<Found>> {
+fn from_msi(folder: &Path, dest: &Path, need: &Need) -> io::Result<Option<Found>> {
     let mut found = Vec::new();
     collect_msi(folder, 12, &mut found);
     found.sort_by_key(|path| {
@@ -383,7 +421,7 @@ fn from_msi(folder: &Path, dest: &Path, model: &Model) -> io::Result<Option<Foun
         // "/a" copies the files out and installs nothing.
         let copied = run(Command::new(system_dir().join("msiexec.exe")).arg("/a").arg(msi).arg("/qn").arg(property));
         if copied.is_ok() {
-            if let Some(found) = search(&target, 12, wanted(model), true) {
+            if let Some(found) = search(&target, 12, wanted(need), true) {
                 return Ok(Some(found));
             }
         }

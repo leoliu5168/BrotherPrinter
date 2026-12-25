@@ -92,6 +92,12 @@ fn load(file: &Cabinet, shared: &Shared) -> Result<Fetched, Problem> {
     }
 }
 
+pub fn sha256(bytes: &[u8]) -> Result<[u8; 32], Problem> {
+    let mut hash = Sha256::new()?;
+    hash.add(bytes)?;
+    hash.finish()
+}
+
 /// Windows' own SHA-256.
 struct Sha256(BCRYPT_HASH_HANDLE);
 

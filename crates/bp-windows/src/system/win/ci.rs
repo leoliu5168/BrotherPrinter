@@ -254,6 +254,7 @@ fn system_elevated_side_refuses_bad_drivers() {
             port: NEW_PORT.into(),
             driver: "Brother DCP-1610W series".into(),
             source,
+            scanner: None,
         })
     };
     assert_eq!(repair::perform(&setup(Source::Installed), &mut tell).unwrap_err().code, ErrorCode::DriverMissing);
@@ -307,7 +308,7 @@ fn system_reads_windows_own_infs() {
             let inf = super::super::inf::Inf::parse(&super::super::inf::decode(&std::fs::read(entry.path()).unwrap()));
             if inf.is_printer() {
                 printers += 1;
-                let models = inf.models(arch(), windows_build());
+                let models = inf.models(this_windows());
                 println!("{}: {} models", entry.file_name().display(), models.len());
                 for model in models.iter().filter(|m| m.contains("Brother")) {
                     println!("  {model}");
@@ -385,7 +386,7 @@ fn a_driver_comes_out_of_a_cabinet_inside_an_exe() {
     let mut file = trust::lock(&exe).unwrap();
     // Locked means locked: nobody can replace what is being looked at.
     assert!(std::fs::write(&exe, b"other").is_err() && std::fs::remove_file(&exe).is_err());
-    let found = driver::unpack_exe(&mut file, &dest, &model()).unwrap();
+    let found = driver::unpack_exe(&mut file, &dest, &driver::Need::printer(&model())).unwrap();
     if arch() == Arch::X64 {
         let found = found.expect("the INF for this machine");
         assert_eq!(found.driver, "Brother DCP-1610W series");

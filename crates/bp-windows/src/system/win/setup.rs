@@ -87,7 +87,9 @@ async fn clear(queue: &Queue, target: &Target) -> Result<()> {
 }
 
 async fn reconnect(queue: &Queue, target: &Target) -> Result<()> {
-    if queue.is_wired_to(target.ip) {
+    let (model, ip) = (target.model.clone(), target.ip);
+    let scanner_moved = capped(CALL, move || Ok(scanner::state(&model)?.stale(ip).is_some())).await.unwrap_or(false);
+    if queue.is_wired_to(target.ip) && !scanner_moved {
         // Whoever installed the printer may switch it on without admin rights.
         let on = queue.clone();
         let resumed = capped(CALL, move || {
@@ -230,35 +232,30 @@ pub async fn set_up(req: &SetupRequest, downloads: Downloads, out: mpsc::Sender<
             return Err(error);
         }
     };
+    // Before anything is installed, so that Windows asks only once for both.
+    let scanner = plan_scanner(&target, &driver, downloads, &ctx.cancel, &say).await?;
     let found = found_text(&driver, chosen);
     steps.send(SetupStepId::FindDriver, Pass, Some(&found)).await;
 
     let (model, ip, name) = (target.model.clone(), target.ip, driver.name.clone());
     let look = move || repair::is_set_up(&model, ip, &name);
     let ready = driver.source == Source::Installed && capped(CALL, look).await.unwrap_or(false);
-    if ready {
+    if ready && !matches!(scanner, ScannerPlan::Install(_)) {
         for id in SYSTEM_STEPS {
             steps.send(id, Pass, Some("原本就有")).await;
         }
     } else {
         // Shown before Windows asks: the hint under this step tells what to answer.
         steps.send(SetupStepId::InstallDriver, Running, None).await;
-        install(req, &target, &driver, &steps).await?;
+        install(req, &target, &driver, &scanner, &steps).await?;
     }
 
-    let model = target.model.clone();
-    steps
-        .step(SetupStepId::InstallScanner, async {
-            // Only Brother's installer creates the scanner device for a machine on the network;
-            // an INF alone cannot. Said plainly instead of pretending.
-            let found = capped(CALL, move || scanner::device(&model)).await.ok().flatten();
-            let missing = "其他程式要掃描需另裝 Brother 軟體；本程式可直接掃描";
-            Ok(match found {
-                Some(name) => ((), Pass, Some(name)),
-                None => ((), Warn, Some(missing.into())),
-            })
-        })
-        .await?;
+    match &scanner {
+        // The elevated copy has reported it.
+        ScannerPlan::Install(_) => {}
+        ScannerPlan::There(name) => steps.send(SetupStepId::InstallScanner, Pass, Some(name)).await,
+        ScannerPlan::Impossible(why) => steps.send(SetupStepId::InstallScanner, Warn, Some(why)).await,
+    }
 
     let queue = target.queue().await?.ok_or_else(|| internal("the queue is missing after setup"));
     if let (true, Ok(queue)) = (req.set_default, &queue) {
@@ -279,10 +276,61 @@ pub async fn set_up(req: &SetupRequest, downloads: Downloads, out: mpsc::Sender<
     steps.step(SetupStepId::Verify, verify(queue, target.ip)).await
 }
 
+/// What to do about scanning from other programs.
+enum ScannerPlan {
+    /// Everything is right; the scanner's name.
+    There(String),
+    Install(driver::Driver),
+    /// Why not, for the user. The printer is installed all the same.
+    Impossible(String),
+}
+
+const STILL: &str = "本程式可直接掃描";
+
+async fn plan_scanner(
+    target: &Target,
+    printer: &driver::Driver,
+    downloads: Downloads,
+    cancel: &CancellationToken,
+    say: driver::Say<'_>,
+) -> Result<ScannerPlan> {
+    let (model, ip) = (target.model.clone(), target.ip);
+    let look = move || Ok((scanner::state(&model)?, scanner::device(&model)?, scanner::obstacle(&model)));
+    let (state, device, obstacle) = capped(CALL, look).await.unwrap_or((scanner::State::Missing, None, None));
+    let name = device.unwrap_or_else(|| format!("Brother {}", target.model.as_str()));
+    if state.is_right_for(ip) {
+        return Ok(ScannerPlan::There(name));
+    }
+    if let Some(why) = obstacle {
+        return Ok(ScannerPlan::Impossible(format!("{why}；{STILL}")));
+    }
+    // Its driver works; only address or library are out of date.
+    if matches!(state, scanner::State::Ours { started: true, .. }) {
+        return Ok(ScannerPlan::Install(driver::Driver::new(0, name, Source::Installed)));
+    }
+    match driver::for_scanner(&target.model, printer, downloads, cancel, say).await {
+        Ok(Some(driver)) => Ok(ScannerPlan::Install(driver)),
+        Ok(None) => Ok(ScannerPlan::Impossible(format!("這個 Windows 沒有適用的掃描驅動程式；{STILL}"))),
+        Err(e) if e.error.code == ErrorCode::Cancelled => Err(e.error),
+        Err(e) => {
+            tracing::warn!("scanner driver: {}", e.error);
+            let why = e.download.as_ref().map_or("找不到掃描驅動程式", Problem::text);
+            Ok(ScannerPlan::Impossible(format!("{why}；{STILL}")))
+        }
+    }
+}
+
 const SYSTEM_STEPS: [SetupStepId; 3] = [SetupStepId::InstallDriver, SetupStepId::CreatePort, SetupStepId::AddPrinter];
 
-/// Driver, port and queue in the elevated copy, whose reports become steps on the screen.
-async fn install(req: &SetupRequest, target: &Target, driver: &driver::Driver, steps: &Steps<'_>) -> Result<()> {
+/// Driver, port, queue and scanner in the elevated copy, whose reports become steps on the screen.
+async fn install(
+    req: &SetupRequest,
+    target: &Target,
+    driver: &driver::Driver,
+    scanner: &ScannerPlan,
+    steps: &Steps<'_>,
+) -> Result<()> {
+    let scanner = if let ScannerPlan::Install(driver) = scanner { Some(driver) } else { None };
     let task = Task::Setup(task::Setup {
         model: target.model.clone(),
         ip: target.ip,
@@ -290,13 +338,31 @@ async fn install(req: &SetupRequest, target: &Target, driver: &driver::Driver, s
         port: target.port.clone(),
         driver: driver.name.clone(),
         source: driver.source.clone(),
+        scanner: scanner.map(|s| s.source.clone()),
     });
     let mut failed = false;
     let result = elevate::run(task, &steps.ctx.cancel, |report| {
-        let Report::Step(id, outcome, note) = report else { return };
+        let (id, outcome, note) = match report {
+            Report::Step(id, outcome, note) => (id, outcome, note),
+            Report::NoScanner(code, detail) => {
+                tracing::warn!("scanner: {code:?} {detail}");
+                let why = match code {
+                    ErrorCode::CorruptFile => "掃描驅動程式的簽章不正確",
+                    ErrorCode::Timeout => "Windows 掃描服務沒有回應",
+                    _ => "掃描器沒有裝成功",
+                };
+                let (id, outcome) = (SetupStepId::InstallScanner, CheckOutcome::Warn);
+                let _ = steps.out.try_send(SetupStep { id, outcome, detail: Some(format!("{why}；{STILL}")) });
+                return steps.progress(id, outcome);
+            }
+            Report::Done | Report::Failed(..) => return,
+        };
         failed |= outcome == CheckOutcome::Fail;
         let detail = match note {
             Note::None if outcome == CheckOutcome::Pass && id == SetupStepId::CreatePort => Some(target.ip.to_string()),
+            Note::None if outcome == CheckOutcome::Pass && id == SetupStepId::InstallScanner => {
+                Some(format!("Brother {}", target.model.as_str()))
+            }
             Note::None => None,
             Note::AlreadyThere => Some("原本就有".into()),
             Note::Repaired => Some(format!("位址已更新為 {}", target.ip)),

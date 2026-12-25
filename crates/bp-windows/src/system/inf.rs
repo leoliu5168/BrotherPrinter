@@ -22,6 +22,14 @@ impl Arch {
     }
 }
 
+/// The Windows a driver is wanted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Windows {
+    pub arch: Arch,
+    pub build: u32,
+    pub server: bool,
+}
+
 /// INFs come as UTF-16 (usually with a byte order mark) or in some ANSI code page. Everything we
 /// look at is ASCII, so an unknown code page only needs to survive, not to be right.
 pub fn decode(bytes: &[u8]) -> String {
@@ -104,10 +112,18 @@ impl Inf {
         out + rest
     }
 
+    fn is_class(&self, name: &str, id: &str) -> bool {
+        let named = self.value("version", "class").is_some_and(|c| c.eq_ignore_ascii_case(name));
+        named || self.value("version", "classguid").is_some_and(|g| g.eq_ignore_ascii_case(id))
+    }
+
     pub fn is_printer(&self) -> bool {
-        let class = self.value("version", "class").is_some_and(|c| c.eq_ignore_ascii_case("printer"));
-        let guid = self.value("version", "classguid");
-        class || guid.is_some_and(|g| g.eq_ignore_ascii_case("{4d36e979-e325-11ce-bfc1-08002be10318}"))
+        self.is_class("printer", "{4d36e979-e325-11ce-bfc1-08002be10318}")
+    }
+
+    /// Scanners and cameras.
+    pub fn is_scanner(&self) -> bool {
+        self.is_class("image", "{6bdd1fc6-810f-11d0-bec7-08002be2092f}")
     }
 
     /// The signed catalog that belongs to this INF. Without one Windows refuses the package.
@@ -116,42 +132,54 @@ impl Inf {
         [&decorated, "catalogfile.nt", "catalogfile"].iter().find_map(|key| self.value("version", key))
     }
 
-    /// Every printer name this INF installs on the given Windows, most specific section only.
-    pub fn models(&self, arch: Arch, build: u32) -> Vec<String> {
-        let mut names = Vec::new();
+    /// Every device this INF installs on the given Windows, as its name and its hardware ids. Only
+    /// the most specific section counts, also when it is empty: that is how an INF says no.
+    pub fn devices(&self, windows: Windows) -> Vec<(String, Vec<String>)> {
+        let mut devices = Vec::new();
         for maker in self.section("manufacturer") {
             // `%Brother% = Brother, NTx86, NTamd64.6.0`; a lone `Brother` is its own section name.
             let Some((base, targets)) = maker.values.split_first() else { continue };
             let base = self.expand(base);
-            let best = targets.iter().filter_map(|t| target_version(t, arch, build).map(|v| (v, t))).max();
+            let best = targets.iter().filter_map(|t| target_version(t, windows).map(|v| (v, t))).max();
             let section = match best {
                 Some((_, target)) => format!("{base}.{target}"),
                 // Only 32-bit Windows accepts an undecorated section.
-                None if arch == Arch::X86 => base,
+                None if windows.arch == Arch::X86 => base,
                 None => continue,
             };
-            for model in self.section(&section) {
-                let name = self.expand(&model.key);
-                if !name.is_empty() && !names.contains(&name) {
-                    names.push(name);
-                }
+            // `"Name" = install section, id, id`
+            let entries = self.section(&section).iter().filter(|e| !e.key.is_empty());
+            devices.extend(entries.map(|e| (self.expand(&e.key), e.values.iter().skip(1).map(|id| self.expand(id)).collect())));
+        }
+        devices
+    }
+
+    /// The names of `devices`, each once.
+    pub fn models(&self, windows: Windows) -> Vec<String> {
+        let mut names = Vec::new();
+        for (name, _) in self.devices(windows) {
+            if !names.contains(&name) {
+                names.push(name);
             }
         }
         names
     }
 }
 
-/// `NTamd64[.major[.minor[.product[.suite[.build]]]]]` -> the lowest Windows it is for, or None when
-/// it is for another processor or a newer Windows than this one (10.0.`build`).
-fn target_version(target: &str, arch: Arch, build: u32) -> Option<(u32, u32, u32)> {
+/// `NTamd64[.major[.minor[.product[.suite[.build]]]]]` -> how well it fits, or None when it is for
+/// another processor, another edition or a newer Windows than 10.0.`build`.
+fn target_version(target: &str, windows: Windows) -> Option<(u32, u32, u32, bool)> {
     let mut parts = target.trim().split('.');
-    if !parts.next()?.eq_ignore_ascii_case(arch.decoration()) {
+    if !parts.next()?.eq_ignore_ascii_case(windows.arch.decoration()) {
         return None;
     }
     let numbers: Vec<u32> = parts.map(|p| p.trim().parse().unwrap_or(0)).collect();
     let at = |i: usize| numbers.get(i).copied().unwrap_or(0);
+    // 1 is a workstation, 2 a domain controller, 3 a server, 0 everything.
+    let product = at(2);
+    let edition = product == 0 || (product == 1) != windows.server;
     let version = (at(0), at(1), at(4));
-    (version <= (10, 0, build)).then_some(version)
+    (edition && version <= (10, 0, windows.build)).then_some((version.0, version.1, version.2, product != 0))
 }
 
 /// Cuts at the first `;` outside quotes.
@@ -228,15 +256,53 @@ Brother = "Brother"
 M1610 = "Brother DCP-1610W series" ; 100%
 "#;
 
+    fn on(arch: Arch, build: u32) -> Windows {
+        Windows { arch, build, server: false }
+    }
+
+    /// Shaped like Brother's scanner INF, which leaves servers out with an empty section.
+    pub const SCANNER: &str = r#"
+[Version]
+Class=Image
+CatalogFile=brimm14a.cat
+[Manufacturer]
+%Manufact%=MODEL,NTx86.6.0.1,NTamd64.5.2.1,NTamd64.6.0.1,NTamd64.5.2
+[MODEL.NTamd64.5.2.1]
+"XP" = XP, VID_04F9&PID_035B&NETSCN
+[MODEL.NTamd64.6.0.1]
+%USB%  = DC1610W.USB.SCN, USB\VID_04F9&PID_035B&MI_01
+%LAN%  = DC1610W.NET.SCN, VID_04F9&PID_035B&NETSCN
+"Brother DCP-1610NW LAN" = DC1610NW.NET.SCN,VID_04F9&PID_035C&NETSCN
+[MODEL.NTamd64.5.2] ; XP and later (Server & DomainControler)
+[Strings]
+Manufact = "Brother"
+USB = "Brother DCP-1610W"
+LAN = "Brother DCP-1610W LAN"
+"#;
+
+    #[test]
+    fn a_scanner_inf_is_for_workstations() {
+        let inf = Inf::parse(SCANNER);
+        assert!(inf.is_scanner() && !inf.is_printer());
+        let here = on(Arch::X64, 22631);
+        let lan = ("Brother DCP-1610W LAN".to_string(), vec!["VID_04F9&PID_035B&NETSCN".to_string()]);
+        assert_eq!((inf.devices(here).len(), inf.devices(here)[1].clone()), (3, lan));
+        assert!(inf.devices(Windows { server: true, ..here }).is_empty());
+        // Named for an edition beats the same version for all.
+        let both = "[Manufacturer]\nB=B,NTamd64.6.0,NTamd64.6.0.3\n[B.NTamd64.6.0]\nAll=x\n[B.NTamd64.6.0.3]\nServer=x\n";
+        assert_eq!(Inf::parse(both).models(Windows { server: true, ..here }), ["Server"]);
+        assert_eq!(Inf::parse(both).models(here), ["All"]);
+    }
+
     #[test]
     fn reads_models_for_the_right_processor_and_windows() {
         let inf = Inf::parse(SAMPLE);
         assert!(inf.is_printer());
         assert_eq!(inf.catalog(Arch::X64).as_deref(), Some("BRPRM14A.CAT"));
-        let x64 = inf.models(Arch::X64, 19045);
+        let x64 = inf.models(on(Arch::X64, 19045));
         assert_eq!(x64, ["Brother DCP-1610W series", "Brother MFC-1910W \"Pro\" series"]);
-        assert_eq!(inf.models(Arch::X86, 19045), ["Brother DCP-1610W series 32"]);
-        assert!(inf.models(Arch::Arm64, 26100).is_empty());
+        assert_eq!(inf.models(on(Arch::X86, 19045)), ["Brother DCP-1610W series 32"]);
+        assert!(inf.models(on(Arch::Arm64, 26100)).is_empty());
     }
 
     #[test]
@@ -250,17 +316,17 @@ M1610 = "Brother DCP-1610W series" ; 100%
             [marked(&[0xff, 0xfe], &le), marked(&[0xfe, 0xff], &be), le, be, marked(b"\xef\xbb\xbf", SAMPLE.as_bytes()), ansi]
         {
             // `\n` first in SAMPLE is what the heuristics for unmarked UTF-16 look at.
-            assert_eq!(Inf::parse(&decode(&bytes)).models(Arch::X64, 19045).len(), 2);
+            assert_eq!(Inf::parse(&decode(&bytes)).models(on(Arch::X64, 19045)).len(), 2);
         }
     }
 
     #[test]
     fn build_numbers_and_missing_sections() {
         let text = "[Manufacturer]\nBrother=B,NTamd64.10.0...22000,NTamd64.10.0\n[B.NTamd64.10.0]\nOld=x\n[B.NTamd64.10.0...22000]\nNew=x\n";
-        assert_eq!(Inf::parse(text).models(Arch::X64, 19045), ["Old"]);
-        assert_eq!(Inf::parse(text).models(Arch::X64, 22631), ["New"]);
-        assert!(Inf::parse("").models(Arch::X64, 1).is_empty());
-        assert!(Inf::parse("[Manufacturer]\nx=\n=y,NTamd64\n[").models(Arch::X64, 1).is_empty());
+        assert_eq!(Inf::parse(text).models(on(Arch::X64, 19045)), ["Old"]);
+        assert_eq!(Inf::parse(text).models(on(Arch::X64, 22631)), ["New"]);
+        assert!(Inf::parse("").models(on(Arch::X64, 1)).is_empty());
+        assert!(Inf::parse("[Manufacturer]\nx=\n=y,NTamd64\n[").models(on(Arch::X64, 1)).is_empty());
         assert!(!Inf::parse("[Version]\nClass=Image\n").is_printer());
     }
 }

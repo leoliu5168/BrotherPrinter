@@ -7,6 +7,8 @@ use std::path::Path;
 mod bitmap;
 #[cfg(windows)]
 mod transfer;
+#[cfg(windows)]
+pub use transfer::names as scanner_names;
 
 /// `DriverMissing` when there is no Brother scanner in Windows.
 pub async fn wia_scan(ip: IpAddr, req: &ScanRequest, out_dir: &Path, ctx: &JobCtx) -> Result<Vec<ScannedPage>> {
