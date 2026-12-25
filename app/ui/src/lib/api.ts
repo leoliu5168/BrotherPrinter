@@ -69,6 +69,9 @@ export interface Api {
   pickDriver(): Promise<string | null>;
   openDriverPage(): Promise<void>;
   exportReport(): Promise<string | null>;
+  /** Android: can other apps print through us? null when the system does not say. */
+  printServiceEnabled(): Promise<boolean | null>;
+  openPrintServiceSettings(): Promise<void>;
   /** The first screen is on display. */
   ready(): Promise<void>;
 }

@@ -183,7 +183,7 @@
         {/if}
         {#if info.fidelity === 'approximate'}
           <p class="note small">
-            {docKindCopy[info.kind]} 版面由內建轉檔產生，換行與字型可能略有不同。{app.android ? '想完全一致，請先在原本的 App 存成 PDF。' : '電腦裝有 Office 時會自動改用 Office。'}
+            {docKindCopy[info.kind]} 版面由內建轉檔產生，換行與字型可能略有不同。{app.android ? '想完全一致，請在原本的 App 按「列印」，再選這台印表機。' : '電腦裝有 Office 時會自動改用 Office。'}
           </p>
         {/if}
       {/if}

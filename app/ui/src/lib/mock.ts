@@ -283,6 +283,8 @@ export function create(): Api {
     pickDriver: async () => 'C:\\Users\\me\\Downloads\\DCP-1610W.exe',
     openDriverPage: async () => {},
     exportReport: async () => 'SwiftPrint 報告.txt',
+    printServiceEnabled: async () => query.get('service') === 'on',
+    openPrintServiceSettings: async () => {},
     ready: async () => {},
   };
 }

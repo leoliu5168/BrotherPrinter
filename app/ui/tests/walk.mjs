@@ -88,6 +88,8 @@ async function tour(size, theme) {
     await look(a, `${tag}-home-printing`);
     await nav(a.page, 'settings');
     await look(a, `${tag}-settings`);
+    if (size === 'phone' && !(await a.page.isVisible('text=到系統設定開啟 SwiftPrint'))) problems.push('phone: no way to the print service');
+    if (size === 'pc' && (await a.page.isVisible('text=從其他 App 列印'))) problems.push('pc: shows the Android print service');
     await a.page.click('[data-act=start-check]');
     await a.page.waitForFunction(() => document.querySelector('.verdict').textContent.includes('一切正常'));
     await look(a, `${tag}-check-ok`);

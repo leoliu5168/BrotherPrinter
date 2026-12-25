@@ -34,6 +34,18 @@
     </dl>
   </section>
 
+  {#if app.android}
+    <section>
+      <h2>從其他 App 列印</h2>
+      {#if app.printService === true}
+        <p>已開啟。在 Word、PowerPoint、相簿或瀏覽器按「列印」，選擇「{app.printer?.name ?? '你的印表機'}」就能印。</p>
+      {:else}
+        <p>開啟後，在 Word、PowerPoint、相簿或瀏覽器按「列印」就能選到這台印表機，版面和原本的 App 完全一樣。</p>
+        <button class="btn btn-go service" onclick={() => app.run(app.api.openPrintServiceSettings())}>{app.printService === false ? '到系統設定開啟 SwiftPrint' : '檢查系統的列印設定'}</button>
+      {/if}
+    </section>
+  {/if}
+
   <Check />
 
   <section>
@@ -79,6 +91,9 @@
     flex: 1;
     min-width: 0;
     display: grid;
+  }
+  .service {
+    margin-top: var(--s3);
   }
   small {
     color: var(--ink-2);

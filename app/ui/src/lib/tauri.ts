@@ -38,6 +38,8 @@ export function create(): Api {
     pickDriver: () => invoke('pick_driver'),
     openDriverPage: () => invoke('open_driver_page'),
     exportReport: () => invoke('export_report'),
+    printServiceEnabled: () => invoke('print_service_enabled'),
+    openPrintServiceSettings: () => invoke('open_print_service_settings'),
     ready: () => invoke('ui_ready'),
   };
 }

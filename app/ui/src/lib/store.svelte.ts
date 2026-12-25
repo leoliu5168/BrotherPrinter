@@ -86,6 +86,8 @@ class Store {
   setupJob = $state<string | null>(null);
 
   dragging = $state(false);
+  /** Android: whether other apps can print through us. undefined = not asked yet. */
+  printService = $state<boolean | null | undefined>(undefined);
   notice = $state<{ text: string; error: AppError | null } | null>(null);
   now = $state(Date.now());
 
@@ -126,6 +128,13 @@ class Store {
     api.on('drag-hover', (over) => (this.dragging = over));
     [this.info, this.settings] = await Promise.all([api.appInfo(), api.getSettings()]);
     this.started = true;
+    if (this.info.os === 'android') {
+      this.checkPrintService();
+      // It is switched on in the system's settings: look again on the way back.
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) this.checkPrintService();
+      });
+    }
     if (!this.printer) this.choose();
     else void api.getNetworkInfo().catch(() => {});
   }
@@ -173,6 +182,13 @@ class Store {
   dismiss(id: string) {
     const at = this.jobs.findIndex((j) => j.id === id && isFinal(j));
     if (at >= 0) this.jobs.splice(at, 1);
+  }
+
+  checkPrintService() {
+    this.api.printServiceEnabled().then(
+      (on) => (this.printService = on),
+      () => (this.printService = null),
+    );
   }
 
   // ------------------------------------------------------------- printers ---
