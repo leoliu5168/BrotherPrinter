@@ -68,6 +68,33 @@ async fn jobs_run_one_at_a_time_in_order() {
     assert_eq!(*lock(&log), want);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_order_holds_with_several_threads_too() {
+    let mut rig = rig();
+    for round in 0..300 {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let ids: Vec<String> = (0..4)
+            .map(|n| {
+                let log = log.clone();
+                rig.start(move |_, _| async move {
+                    lock(&log).push(n);
+                    Ok(())
+                })
+            })
+            .collect();
+        for _ in &ids {
+            loop {
+                if let Some(Event::Job(u)) = rig.events.recv().await {
+                    if u.phase.is_final() {
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(*lock(&log), [0, 1, 2, 3], "round {round}");
+    }
+}
+
 #[tokio::test]
 async fn progress_is_forwarded_clamped_and_always_before_the_final_state() {
     let mut rig = rig();

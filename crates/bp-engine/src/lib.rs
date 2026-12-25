@@ -59,7 +59,7 @@ pub(crate) struct Inner {
     pages: Pages,
     documents: Documents,
     /// The machine does one thing at a time; jobs queue here in order.
-    device: Semaphore,
+    device: Arc<Semaphore>,
     status: Mutex<Option<PrinterStatus>>,
     visible: watch::Sender<bool>,
     poll_now: Notify,
@@ -69,6 +69,9 @@ pub(crate) struct Inner {
     last_prewake: Mutex<Option<Instant>>,
     shutdown: CancellationToken,
 }
+
+/// A sleeping printer accepts a connection sooner than this.
+const LOOK_AROUND_AFTER: Duration = Duration::from_secs(4);
 
 /// A poisoned lock only means some other task panicked; the data here is always whole.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -90,7 +93,7 @@ impl Engine {
             jobs: Jobs::default(),
             pages: Pages::new(config.cache_dir.join("scans")),
             documents: Documents::new(config.cache_dir.join("documents")),
-            device: Semaphore::new(1),
+            device: Arc::new(Semaphore::new(1)),
             status: Mutex::new(None),
             visible: watch::channel(true).0,
             poll_now: Notify::new(),
@@ -111,8 +114,15 @@ impl Engine {
         self.inner.settings.get()
     }
 
-    pub fn save_settings(&self, settings: Settings) -> Result<()> {
-        let changed = self.inner.settings.get().printer != settings.printer;
+    pub fn save_settings(&self, mut settings: Settings) -> Result<()> {
+        let current = self.inner.settings.get().printer;
+        // The window may have read its copy before the machine moved to another address.
+        if let (Some(known), Some(copy)) = (&current, &mut settings.printer) {
+            if known.id == copy.id {
+                *copy = known.clone();
+            }
+        }
+        let changed = current != settings.printer;
         self.inner.settings.set(settings)?;
         if changed {
             self.inner.printer_changed();
@@ -263,6 +273,8 @@ impl Engine {
 
     /// 90 degrees clockwise. Lossless: only the orientation tag changes.
     pub async fn rotate_page(&self, page_id: &str) -> Result<ScannedPage> {
+        // One at a time: two quick clicks would read the same tag and turn only once.
+        let _turning = self.inner.pages.turning.lock().await;
         let page = self.inner.pages.get(page_id)?;
         let path = page.path.clone();
         blocking(move || pages::rotate_clockwise(&path)).await?;
@@ -412,7 +424,20 @@ impl Inner {
         if known_awake {
             return Ok(printer.ip);
         }
-        match bp_net::wake(printer.ip, self.ports, ctx).await {
+        // After the router hands out new addresses nobody answers at the old one, and waiting for
+        // that to be certain takes 25 seconds. So look around soon, while still trying.
+        let moved = async {
+            tokio::time::sleep(LOOK_AROUND_AFTER).await;
+            match self.rediscover(&printer, &ctx.cancel).await {
+                Ok(p) if p.ip != printer.ip => p.ip,
+                _ => std::future::pending().await,
+            }
+        };
+        let woken = tokio::select! {
+            result = bp_net::wake(printer.ip, self.ports, ctx) => result,
+            ip = moved => return bp_net::wake(ip, self.ports, ctx).await.map(|()| ip),
+        };
+        match woken {
             Ok(()) => Ok(printer.ip),
             Err(e) if matches!(e.code, ErrorCode::Unreachable | ErrorCode::Timeout) => {
                 match self.rediscover(&printer, &ctx.cancel).await {
@@ -421,8 +446,10 @@ impl Inner {
                         Ok(moved.ip)
                     }
                     Err(c) if c.code == ErrorCode::Cancelled => Err(c),
-                    // Same address or not found: the first error says more.
-                    _ => Err(e),
+                    // It answers at the known address, only not to us: "switch it on" is wrong advice.
+                    Ok(_) => Err(AppError::new(ErrorCode::Busy, e.detail)),
+                    // Not found: the first error says more.
+                    Err(_) => Err(e),
                 }
             }
             Err(e) => Err(e),

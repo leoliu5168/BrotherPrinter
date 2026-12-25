@@ -10,12 +10,13 @@ use std::sync::Mutex;
 pub struct Pages {
     dir: PathBuf,
     list: Mutex<Vec<ScannedPage>>,
+    pub turning: tokio::sync::Mutex<()>,
 }
 
 impl Pages {
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::remove_dir_all(&dir);
-        Self { dir, list: Mutex::default() }
+        Self { dir, list: Mutex::default(), turning: tokio::sync::Mutex::default() }
     }
 
     pub fn dir(&self) -> Result<PathBuf> {

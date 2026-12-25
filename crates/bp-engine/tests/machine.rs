@@ -103,6 +103,18 @@ async fn load_preview_print() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_converted_copy_that_was_cleaned_away_is_made_again() {
+    let app = app("cleaned", Options::default()).await;
+    let path = app.dir.join("筆記.txt");
+    std::fs::write(&path, "內容").unwrap();
+    let info = app.engine.document_info(&path).await.unwrap();
+    // Android empties the cache folder of an app in the background when space runs out.
+    std::fs::remove_file(&info.path).unwrap();
+    let again = app.engine.document_info(&path).await.unwrap();
+    assert_eq!(again.pages, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sleeping_printer_wakes_up_first() {
     let mut app = app("sleep", Options { condition: Condition::DeepSleep, ..Options::default() }).await;
     app.status(DeviceState::Sleeping).await;
@@ -110,6 +122,20 @@ async fn a_sleeping_printer_wakes_up_first() {
     let (last, phases) = app.finish(&id).await;
     assert_eq!(last.phase, JobPhase::Done);
     assert!(phases.contains(&JobPhase::Waking), "{phases:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trouble_during_a_job_is_seen_at_once() {
+    let mut app = app("trouble", Options::default()).await;
+    app.status(DeviceState::Ready).await;
+    // Let the poller settle into its long pause.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    app.sim.set(|o| o.condition = Condition::NoPaper);
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    let at = Instant::now();
+    app.next(Duration::from_secs(30), |e| matches!(e, Event::Status(s) if s.state == DeviceState::Attention).then_some(())).await;
+    assert!(at.elapsed() < Duration::from_secs(4), "told after {:?}", at.elapsed());
+    app.engine.cancel_job(&id);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -152,6 +178,32 @@ async fn scan_arrange_export_print() {
     assert!(app.engine.page_image(&ids[0], 100).await.is_err());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_quick_turns_are_half_a_turn() {
+    let mut app = app("turns", Options { scan_time: Duration::from_millis(20), ..Options::default() }).await;
+    let id = app.engine.start_scan(scan_request()).unwrap();
+    let page = app.finish(&id).await.0.scanned.remove(0);
+    let upright = app.engine.page_image(&page.id, 120).await.unwrap();
+    for round in 0..20 {
+        // Twice a double click: a full turn.
+        for _ in 0..2 {
+            let (a, b) = tokio::join!(
+                tokio::spawn({
+                    let (e, id) = (app.engine.clone(), page.id.clone());
+                    async move { e.rotate_page(&id).await }
+                }),
+                tokio::spawn({
+                    let (e, id) = (app.engine.clone(), page.id.clone());
+                    async move { e.rotate_page(&id).await }
+                })
+            );
+            a.unwrap().unwrap();
+            b.unwrap().unwrap();
+        }
+        assert!(app.engine.page_image(&page.id, 120).await.unwrap() == upright, "round {round}: a turn was lost");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn copying() {
     let mut app = app("copy", Options { scan_time: Duration::from_millis(50), ..Options::default() }).await;
@@ -177,6 +229,20 @@ async fn a_busy_scanner_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_printer_that_takes_no_connection_is_busy_not_off() {
+    let mut app = app("refusing", Options::default()).await;
+    // Somebody else's job holds the only print connection; everything else answers.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let ports = Ports { snmp: app.sim.snmp, raw: free, scan: app.sim.scan, http: app.sim.http };
+    let config = EngineConfig { cache_dir: app.dir.join("cache2"), config_dir: app.dir.join("config"), ports };
+    (app.engine, app.events) = Engine::new(config);
+    app.engine.set_visible(false);
+    app.engine.select_printer(app.engine.settings().printer.unwrap()).unwrap();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    assert_eq!(app.finish(&id).await.0.error.unwrap().code, ErrorCode::Busy);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_printer_with_a_new_address_is_followed() {
     let mut app = app("moved", Options::default()).await;
     // Pretend that it was saved under an address where nothing answers now.
@@ -187,6 +253,39 @@ async fn a_printer_with_a_new_address_is_followed() {
     let (last, _) = app.finish(&id).await;
     assert_eq!(last.phase, JobPhase::Done, "{:?}", last.error);
     assert_eq!(app.engine.settings().printer.unwrap().ip, app.sim.ip);
+}
+
+/// Needs an address that swallows everything, as a home network does with one that is not in use:
+/// iptables -A INPUT -d 127.0.0.88 -j DROP; SILENT_IP=127.0.0.88 cargo test silent
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_address_is_found_while_the_old_one_is_silent() {
+    let Some(silent) = std::env::var("SILENT_IP").ok().and_then(|v| v.parse().ok()) else { return };
+    let mut app = app("silent", Options::default()).await;
+    let mut stale = app.engine.settings().printer.unwrap();
+    stale.ip = silent;
+    app.engine.select_printer(stale).unwrap();
+    let at = Instant::now();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    let (last, _) = app.finish(&id).await;
+    assert_eq!(last.phase, JobPhase::Done, "{:?}", last.error);
+    assert!(at.elapsed() < Duration::from_secs(8), "{:?}", at.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_the_theme_does_not_bring_back_an_old_address() {
+    let mut app = app("theme", Options::default()).await;
+    let mut stale = app.engine.settings().printer.unwrap();
+    stale.ip = [127, 0, 0, 77].into();
+    app.engine.select_printer(stale).unwrap();
+    // The window read the settings now and keeps its copy.
+    let mut window = app.engine.settings();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    assert_eq!(app.finish(&id).await.0.phase, JobPhase::Done);
+    assert_eq!(app.engine.settings().printer.unwrap().ip, app.sim.ip);
+    window.theme = Theme::Dark;
+    app.engine.save_settings(window).unwrap();
+    let now = app.engine.settings();
+    assert_eq!((now.theme, now.printer.unwrap().ip), (Theme::Dark, app.sim.ip));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

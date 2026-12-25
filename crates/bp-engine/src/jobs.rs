@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 /// After a cancel the protocol code gets this long to leave the machine in a sane state.
@@ -83,6 +84,17 @@ where
         elapsed_ms: 0,
     };
     inner.emit(Event::Job(update.clone()));
+    // The poller may be in the middle of a long pause: from now on it asks every two seconds.
+    inner.poll_now.notify_one();
+
+    // Take the place in the queue now: the tasks below may start in any order.
+    let mut turn = exclusive.then(|| Box::pin(inner.device.clone().acquire_owned()));
+    let mut permit = None;
+    if let Some(turn) = &mut turn {
+        if let Poll::Ready(p) = turn.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            permit = Some(p);
+        }
+    }
 
     let engine = inner.clone();
     inner.rt.spawn(async move {
@@ -90,13 +102,12 @@ where
         let worker_engine = engine.clone();
         let worker_cancel = cancel.clone();
         let mut worker = tokio::spawn(async move {
-            let _permit = if exclusive {
-                tokio::select! {
-                    permit = worker_engine.device.acquire() => Some(permit),
+            let _permit = match (permit, turn) {
+                (None, Some(turn)) => tokio::select! {
+                    permit = turn => Some(permit),
                     _ = worker_cancel.cancelled() => return Err(AppError::cancelled()),
-                }
-            } else {
-                None
+                },
+                (permit, _) => permit,
             };
             work(worker_engine.clone(), job).await
         });

@@ -47,7 +47,7 @@ impl Documents {
         let detected = blocking(move || Ok((bp_office::detect(&source), bp_office::detect_old(&source)))).await?;
         let (kind, only_office) = match detected {
             (Ok(kind), _) => (kind, false),
-            // doc, ppt, xls: a job for the real Office, where there is one.
+            // doc, ppt, xls, and what calls itself so: a job for the real Office, where there is one.
             (Err(e), Some(old)) if e.code == ErrorCode::UnsupportedFile && bp_windows::office_available(old) => (old, true),
             (Err(e), _) => return Err(e),
         };
@@ -56,7 +56,8 @@ impl Documents {
         }
 
         let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
-        let cached = lock(&self.converted).get(&key).cloned();
+        // The system may have emptied the cache folder in the meantime.
+        let cached = lock(&self.converted).get(&key).cloned().filter(|(pdf, _)| pdf.exists());
         let (pdf, fidelity) = match cached {
             Some(hit) => hit,
             None => {
