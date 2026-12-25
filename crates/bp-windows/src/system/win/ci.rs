@@ -310,7 +310,10 @@ fn system_reads_windows_own_infs() {
     }
     assert!(printers > 0);
     let stored = repair::driver_store_path(&text_only.expect("an INF with the text driver")).unwrap();
-    assert!(stored.is_file() && stored.starts_with(system_dir().join("DriverStore")), "{}", stored.display());
+    // Windows writes the same folder as "System32" here and as "system32" there.
+    let lower = |path: &Path| path.to_string_lossy().to_ascii_lowercase();
+    let store = lower(&system_dir().join("DriverStore"));
+    assert!(stored.is_file() && lower(&stored).starts_with(&store), "{}", stored.display());
 }
 
 // These only read, so they run with the ordinary tests on any Windows.
