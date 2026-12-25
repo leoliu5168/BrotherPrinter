@@ -1,6 +1,6 @@
 //! One-click setup and the repairs, seen from the app. Looking and deciding happens here without
 //! admin rights; one `task::Task` at most goes to the elevated copy, so Windows asks once at most.
-use super::super::fetch::{self, Cabinet, Problem};
+use super::super::fetch::{Downloads, Problem};
 use super::super::model::{clean_name, pick_queue, port_name, Model, Queue, RAW_PORT};
 use super::super::task::{self, Note, Report, Source, Task};
 use super::driver::NotFound;
@@ -196,16 +196,11 @@ fn found_text(driver: &driver::Driver, chosen: Option<&Path>) -> String {
 /// One-click install of the system printer and scanner. Asks for admin once at most, and not at
 /// all when everything is in place. Safe to repeat.
 pub async fn run_setup(req: &SetupRequest, out: mpsc::Sender<SetupStep>, ctx: &JobCtx) -> Result<()> {
-    set_up(req, fetch::cabinet(super::arch()), out, ctx).await
+    set_up(req, Downloads::of(&Model::of_printer(&req.printer.model), super::arch()), out, ctx).await
 }
 
-/// `last_resort`: the driver to download when there is none on this PC.
-pub async fn set_up(
-    req: &SetupRequest,
-    last_resort: Option<&'static Cabinet>,
-    out: mpsc::Sender<SetupStep>,
-    ctx: &JobCtx,
-) -> Result<()> {
+/// `downloads`: where to get what this PC does not have.
+pub async fn set_up(req: &SetupRequest, downloads: Downloads, out: mpsc::Sender<SetupStep>, ctx: &JobCtx) -> Result<()> {
     use CheckOutcome::{Fail, Pass, Running, Warn};
     let steps = Steps { out, ctx };
     let target = steps
@@ -222,7 +217,7 @@ pub async fn set_up(
         let _ = steps.out.try_send(step);
     };
     let chosen = req.driver_path.as_deref();
-    let driver = match driver::find(&target.model, chosen, last_resort, &ctx.cancel, &say).await {
+    let driver = match driver::find(&target.model, chosen, downloads, &ctx.cancel, &say).await {
         Ok(driver) => driver,
         // Not a failure: the caller sends the user to Brother's page and calls again.
         Err(NotFound { error, download }) if error.code == ErrorCode::DriverMissing => {

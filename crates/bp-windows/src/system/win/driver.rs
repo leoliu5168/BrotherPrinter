@@ -11,7 +11,7 @@
 //!    if double-clicked, and we wait until the driver has arrived.
 //!
 //! Which of these applies to the current DCP-1610W package has not been seen on a real PC.
-use super::super::fetch::{Cabinet, Problem};
+use super::super::fetch::{Cabinet, Downloads, Problem};
 use super::super::model::{Model, CLASS_DRIVER};
 use super::super::package::{
     self, has_extension, looks_like_package, search, unpack_driver, Archive, Found, Kind, Slice, Wanted, Zip,
@@ -78,14 +78,14 @@ impl From<AppError> for NotFound {
     }
 }
 
-/// Looks in Windows, in what the user chose, in the download folder, and takes the first driver
-/// made for the model. Without one, the class driver for these machines is good enough: from this
-/// Windows if it is there (kept by an upgrade, or installed for another Brother machine), else
-/// from Microsoft: `last_resort`, normally `fetch::cabinet`.
+/// Looks in Windows, in what the user chose, in the download folder and at Microsoft (`downloads`),
+/// and takes the first driver made for the model. If there is none to be had, the class driver for
+/// these machines is good enough: from this Windows if it is there (kept by an upgrade, or
+/// installed for another Brother machine), else from Microsoft too.
 pub async fn find(
     model: &Model,
     chosen: Option<&Path>,
-    last_resort: Option<&'static Cabinet>,
+    downloads: Downloads,
     cancel: &CancellationToken,
     say: Say<'_>,
 ) -> Result<Driver, NotFound> {
@@ -114,10 +114,18 @@ pub async fn find(
         Some(driver) if !driver.is_class_driver() => return Ok(driver),
         other => spare = spare.or(other),
     }
-    match (spare, last_resort.filter(|_| model.has_class_driver())) {
+    let mut failure = NotFound::from(missing(model));
+    if let Some(file) = downloads.exact {
+        match from_microsoft(model, file, cancel, say).await {
+            Err(e) if e.error.code == ErrorCode::DriverMissing => failure = e,
+            other => return other,
+        }
+    }
+    let offline = matches!(failure.download, Some(Problem::Offline(_)));
+    match (spare, downloads.class) {
         (Some(driver), _) => Ok(driver),
-        (None, Some(file)) => from_microsoft(model, file, cancel, say).await,
-        (None, None) => Err(missing(model).into()),
+        (None, Some(file)) if !offline => from_microsoft(model, file, cancel, say).await,
+        _ => Err(failure),
     }
 }
 
@@ -131,21 +139,23 @@ async fn search_for(
     }
 }
 
-/// Downloads the class driver and unpacks it.
+/// Downloads one of Microsoft's files and unpacks it.
 async fn from_microsoft(
     model: &Model,
     file: &'static Cabinet,
     cancel: &CancellationToken,
     say: Say<'_>,
 ) -> Result<Driver, NotFound> {
-    say(&format!("正在從 Microsoft 下載驅動程式（{}）", file.size_text()));
+    let size = file.size_text();
+    say(&format!("正在從 Microsoft 下載驅動程式（{size}）"));
+    let progress = |percent: u32| say(&format!("正在從 Microsoft 下載驅動程式（{size}）{percent}%"));
     let failed = |problem: Problem| {
         tracing::warn!("no driver from Microsoft: {problem:?}");
         let mut error = missing(model);
         error.detail = format!("{}; {} gave {problem:?}", error.detail, file.url);
         NotFound { error, download: Some(problem) }
     };
-    let fetched = match microsoft::fetch(file, cancel).await {
+    let fetched = match microsoft::fetch(file, cancel, &progress).await {
         Ok(fetched) => fetched,
         Err(Some(problem)) => return Err(failed(problem)),
         Err(None) => return Err(AppError::cancelled().into()),

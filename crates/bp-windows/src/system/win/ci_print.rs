@@ -2,9 +2,8 @@
 //! protection as in `ci`: ignored, refused outside CI, everything is removed again.
 //!
 //! - `SWIFTPRINT_CAPTURE_DIR`: where the bytes a driver sent are kept, for a look by hand.
-use super::super::fetch::{cabinet, Cabinet, Problem};
+use super::super::fetch::{Cabinet, Downloads, Problem};
 use super::super::job_reader::{self, listen};
-use super::super::model::CLASS_DRIVER;
 use super::super::task::Setup;
 use super::ci::{get, model, printer, tcp, text_driver, Cleanup, NEW, OLD, PORT};
 use super::*;
@@ -145,41 +144,57 @@ fn system_gdi_prints_through_our_port() {
     assert!(text.contains("SwiftPrint"), "{text:?}");
 }
 
+fn real_downloads() -> Downloads {
+    Downloads::of(&model(), arch())
+}
+
 #[test]
 #[ignore = "changes the printers of this PC; for CI only"]
 fn system_class_driver_speaks_our_raster_language() {
-    const QUEUE: &str = "SwiftPrint CI Brother";
-    let _cleanup = Cleanup::start(QUEUE);
+    let only_class = Downloads { exact: None, ..real_downloads() };
+    prints_a_document("SwiftPrint CI Class", only_class, "Brother Laser Type1 Class Driver", "class-driver");
+}
+
+#[test]
+#[ignore = "changes the printers of this PC; for CI only"]
+fn system_brothers_own_driver_speaks_our_raster_language() {
+    prints_a_document("SwiftPrint CI Brother", real_downloads(), "Brother DCP-1610W series", "brother-driver");
+}
+
+/// Downloads and installs the driver like setup does, prints a page through it and takes the job
+/// apart, next to ours for the same picture.
+fn prints_a_document(queue: &'static str, downloads: Downloads, expected: &str, files: &str) {
+    let _cleanup = Cleanup::start(queue);
     let model = model();
     // Exactly what setup does on a new PC: nothing in Windows, nothing in Downloads, so Microsoft.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let start = Instant::now();
-    let found = runtime
-        .block_on(driver::find(&model, None, cabinet(arch()), &CancellationToken::new(), &|step| println!("step: {step}")));
+    let (start, say) = (Instant::now(), |step: &str| println!("step: {step}"));
+    let found = runtime.block_on(driver::find(&model, None, downloads, &CancellationToken::new(), &say));
     let found = found.unwrap_or_else(|missing| match missing.download {
         Some(problem) => panic!("DOWNLOAD FAILED, nothing is wrong with the driver: {} ({problem:?})", problem.text()),
         None => panic!("{}", missing.error),
     });
     println!("driver: {} from {:?} after {:?}", found.name, found.source, start.elapsed());
+    assert_eq!(found.name, expected);
     let setup = Setup {
         model: model.clone(),
         ip: NEW,
-        name: QUEUE.into(),
+        name: queue.into(),
         port: PORT.into(),
         driver: found.name.clone(),
         source: found.source.clone(),
     };
     let (info, _) = repair::install_driver(&setup).unwrap();
-    assert_eq!(model.rank(&info.name), Some(CLASS_DRIVER));
+    println!("installed after {:?}: {info:?}", start.elapsed());
 
-    let bytes = capture(QUEUE, &info, Content::Document);
+    let bytes = capture(queue, &info, Content::Document);
     // Kept before anything is asked of it: if we cannot read it, it is worth all the more.
-    keep("brother-class-driver.prn", |path| std::fs::write(path, &bytes).unwrap());
+    keep(&format!("{files}.prn"), |path| std::fs::write(path, &bytes).unwrap());
     let theirs = job_reader::read(&bytes);
     let pages = theirs.pages();
     assert_eq!(pages.len(), 1, "{:?}", theirs.outline());
     let page = pages[0];
-    keep("brother-class-driver.png", |path| page.save_png(path, 600));
+    keep(&format!("{files}.png"), |path| page.save_png(path, 600));
 
     // Our own job for the same picture, to learn from the differences.
     let folder = TempDir::new().unwrap();
@@ -187,12 +202,12 @@ fn system_class_driver_speaks_our_raster_language() {
     page.save_png(&picture, 600);
     let ours_bytes = job_reader::our_job(&picture);
     let ours = job_reader::read(&ours_bytes);
-    keep("swiftprint.prn", |path| std::fs::write(path, &ours_bytes).unwrap());
-    keep("swiftprint.png", |path| ours.pages()[0].save_png(path, 600));
+    keep(&format!("{files}-ours.prn"), |path| std::fs::write(path, &ours_bytes).unwrap());
+    keep(&format!("{files}-ours.png"), |path| ours.pages()[0].save_png(path, 600));
     let names = ["Brother", "SwiftPrint"];
     let report = job_reader::compare(names, [&theirs, &ours]);
     println!("{report}");
-    keep("comparison.txt", |path| std::fs::write(path, &report).unwrap());
+    keep(&format!("{files}-comparison.txt"), |path| std::fs::write(path, &report).unwrap());
 
     let (width, height) = job_reader::our_a4();
     let (their_width, their_height) = (page.bytes_per_line(), page.lines.len());
@@ -206,7 +221,8 @@ fn system_class_driver_speaks_our_raster_language() {
     drop(found);
 }
 
-/// The whole of "one click on a new PC", then what may happen to the printer later. Only the machine itself is missing, so the last step cannot be more than Warn.
+/// The whole of "one click on a new PC", then what may happen to the printer later. Only the
+/// machine itself is missing, so the last step cannot be more than Warn.
 #[test]
 #[ignore = "changes the printers of this PC; for CI only"]
 fn system_one_click_on_a_new_pc() {
@@ -214,12 +230,13 @@ fn system_one_click_on_a_new_pc() {
     const QUEUE: &str = "Brother DCP-1610W";
     let cleanup = Cleanup::start(QUEUE);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-    let click = |ip, last_resort| {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let click = |ip, downloads| {
+        // Nobody reads while setup runs here, so there must be room for every step.
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
         let (ctx, _progress) = JobCtx::new();
         let request = SetupRequest { printer: printer(ip), set_default: true, driver_path: None };
         let start = Instant::now();
-        let result = runtime.block_on(setup::set_up(&request, last_resort, tx, &ctx));
+        let result = runtime.block_on(setup::set_up(&request, downloads, tx, &ctx));
         let mut last = std::collections::HashMap::new();
         while let Ok(step) = rx.try_recv() {
             println!("{:?}: {:?} {}", step.id, step.outcome, step.detail.as_deref().unwrap_or_default());
@@ -229,10 +246,11 @@ fn system_one_click_on_a_new_pc() {
         (result, last)
     };
     // Microsoft's file is not what it should be: nothing is installed, and the step says why.
-    let real = cabinet(arch()).unwrap();
+    let real = real_downloads();
+    let class = real.class.unwrap();
     let sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
-    let wrong: &Cabinet = Box::leak(Box::new(Cabinet { url: real.url, size: real.size, sha256 }));
-    let (result, steps) = click(OLD, Some(wrong));
+    let wrong: &Cabinet = Box::leak(Box::new(Cabinet { url: class.url, size: class.size, sha256 }));
+    let (result, steps) = click(OLD, Downloads { exact: Some(wrong), class: Some(wrong) });
     assert_eq!(result.unwrap_err().code, ErrorCode::DriverMissing);
     let (result, detail) = &steps[&SetupStepId::FindDriver];
     assert_eq!(*result, CheckOutcome::Warn);
@@ -240,7 +258,7 @@ fn system_one_click_on_a_new_pc() {
     assert!(steps.len() == 2 && spooler::queue(QUEUE).unwrap().is_none());
 
     // Now for real.
-    let (result, steps) = click(OLD, Some(real));
+    let (result, steps) = click(OLD, real);
     result.unwrap_or_else(|e| panic!("{e}; {steps:?}"));
     let outcome = |steps: &std::collections::HashMap<SetupStepId, (CheckOutcome, Option<String>)>, id| steps[&id].0;
     use SetupStepId as Step;
@@ -251,10 +269,11 @@ fn system_one_click_on_a_new_pc() {
         assert_eq!(outcome(&steps, id), CheckOutcome::Warn, "{id:?}");
     }
     assert_eq!((get(QUEUE).link, spooler::paper(QUEUE).unwrap()), (tcp(OLD), A4));
+    assert_eq!(get(QUEUE).driver, "Brother DCP-1610W series");
 
     // A second click finds everything in place and doubles nothing.
     let ours = || spooler::queues().unwrap().into_iter().filter(|q| q.name.contains("DCP-1610W")).count();
-    let (result, steps) = click(OLD, None);
+    let (result, steps) = click(OLD, Downloads::default());
     result.unwrap();
     assert_eq!((ours(), steps[&Step::AddPrinter].1.as_deref()), (1, Some("原本就有")));
 
@@ -294,13 +313,13 @@ fn system_one_click_on_a_new_pc() {
 #[ignore = "downloads from Microsoft; for CI only"]
 fn system_takes_only_the_known_file() {
     let _gate = Cleanup::start("SwiftPrint CI Download");
-    let real = cabinet(Arch::X64).unwrap();
+    let real = real_downloads().class.unwrap();
     let other = |url: &'static str, size: u32, sha256: &'static str| -> &'static Cabinet {
         Box::leak(Box::new(Cabinet { url, size, sha256 }))
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let fetch = |file: &'static Cabinet| {
-        let result = runtime.block_on(microsoft::fetch(file, &CancellationToken::new()));
+        let result = runtime.block_on(microsoft::fetch(file, &CancellationToken::new(), &|_| {}));
         result.map(|f| f.path.clone()).map_err(|p| p.expect("nobody cancelled"))
     };
     let zeros = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -318,7 +337,7 @@ fn system_takes_only_the_known_file() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let start = Instant::now();
-    assert!(matches!(runtime.block_on(microsoft::fetch(real, &cancel)), Err(None)));
+    assert!(matches!(runtime.block_on(microsoft::fetch(real, &cancel, &|_| {})), Err(None)));
     assert!(start.elapsed() < Duration::from_millis(300));
     // And the real one arrives; its folder is gone as soon as nobody holds it.
     let path = fetch(real).unwrap_or_else(|p| panic!("DOWNLOAD FAILED: {} ({p:?})", p.text()));
