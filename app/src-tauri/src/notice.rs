@@ -18,14 +18,20 @@ pub struct Notices {
 #[cfg(mobile)]
 impl Notices {
     /// `jobs` are all that are known, `job` is the one with news.
-    pub fn update<R: tauri::Runtime>(&mut self, device: &tauri_plugin_bp_device::Device<R>, jobs: &BTreeMap<String, JobUpdate>, job: &JobUpdate) {
+    pub fn update<R: tauri::Runtime>(
+        &mut self,
+        device: &tauri_plugin_bp_device::Device<R>,
+        jobs: &BTreeMap<String, JobUpdate>,
+        job: &JobUpdate,
+    ) {
         let ours = |j: &&JobUpdate| !crate::android::is_system_job(&j.id);
         let notice = running(jobs.values().filter(ours));
         let due = match (&notice, &self.shown) {
             (None, None) => false,
             // New words at once, a longer bar when it is time.
             (Some(new), Some((old, at))) => {
-                (&new.id, &new.title, &new.text) != (&old.id, &old.title, &old.text) || new.progress != old.progress && at.elapsed() >= STEP
+                (&new.id, &new.title, &new.text) != (&old.id, &old.title, &old.text)
+                    || new.progress != old.progress && at.elapsed() >= STEP
             }
             _ => true,
         };
@@ -206,7 +212,18 @@ mod tests {
 
     fn job(id: &str, kind: JobKind, phase: JobPhase) -> JobUpdate {
         let title = if kind == JobKind::Print { "報告.docx".into() } else { String::new() };
-        JobUpdate { id: id.into(), kind, title, phase, progress: None, page: None, pages: None, error: None, scanned: Vec::new(), elapsed_ms: 0 }
+        JobUpdate {
+            id: id.into(),
+            kind,
+            title,
+            phase,
+            progress: None,
+            page: None,
+            pages: None,
+            error: None,
+            scanned: Vec::new(),
+            elapsed_ms: 0,
+        }
     }
 
     fn all(jobs: &[JobUpdate]) -> BTreeMap<String, JobUpdate> {
@@ -217,7 +234,10 @@ mod tests {
     fn shows_the_job_the_machine_is_busy_with() {
         let mut busy = job("job-2", JobKind::Print, JobPhase::Sending);
         (busy.page, busy.pages, busy.progress) = (Some(2), Some(5), Some(0.359));
-        let notice = running(all(&[job("job-1", JobKind::Copy, JobPhase::Queued), busy, job("job-0", JobKind::Scan, JobPhase::Done)]).values()).unwrap();
+        let notice = running(
+            all(&[job("job-1", JobKind::Copy, JobPhase::Queued), busy, job("job-0", JobKind::Scan, JobPhase::Done)]).values(),
+        )
+        .unwrap();
         assert_eq!((notice.id.as_str(), notice.title.as_str()), ("job-2", "正在列印 報告.docx"));
         assert_eq!(notice.text, "正在傳送到印表機，第 2 頁，共 5 頁，後面還有 1 件");
         assert_eq!(notice.progress, Some(35));
@@ -268,8 +288,14 @@ mod tests {
             latency_ms: None,
             updated_at: 0,
         };
-        assert_eq!(printer_words(&printer, Some(&status(DeviceState::Ready, vec![alert(AlertCode::LowToner, Severity::Warning)]))), "可以列印（192.168.1.9）");
-        assert_eq!(printer_words(&printer, Some(&status(DeviceState::Attention, vec![alert(AlertCode::NoPaper, Severity::Error)]))), "沒有紙了（192.168.1.9）");
+        assert_eq!(
+            printer_words(&printer, Some(&status(DeviceState::Ready, vec![alert(AlertCode::LowToner, Severity::Warning)]))),
+            "可以列印（192.168.1.9）"
+        );
+        assert_eq!(
+            printer_words(&printer, Some(&status(DeviceState::Attention, vec![alert(AlertCode::NoPaper, Severity::Error)]))),
+            "沒有紙了（192.168.1.9）"
+        );
     }
 
     #[test]

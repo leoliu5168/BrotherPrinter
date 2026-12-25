@@ -22,8 +22,13 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 static APP: Mutex<App> = Mutex::new(App { events: None, running: BTreeMap::new() });
-static SERVICE: Mutex<Service> =
-    Mutex::new(Service { connected: false, searching: false, found: BTreeMap::new(), jobs: BTreeMap::new(), all_jobs: BTreeSet::new() });
+static SERVICE: Mutex<Service> = Mutex::new(Service {
+    connected: false,
+    searching: false,
+    found: BTreeMap::new(),
+    jobs: BTreeMap::new(),
+    all_jobs: BTreeSet::new(),
+});
 
 /// The Tauri app, from the moment it has started.
 struct App {
@@ -181,7 +186,8 @@ fn answer(engine: &'static Engine, command: &str, args: Value) -> Result<Value> 
             }
         }
         "print" => {
-            let wanted: PrintCommand = serde_json::from_value(args).map_err(|e| AppError::new(ErrorCode::Internal, e.to_string()))?;
+            let wanted: PrintCommand =
+                serde_json::from_value(args).map_err(|e| AppError::new(ErrorCode::Internal, e.to_string()))?;
             let current = engine.settings().printer.map(|p| p.id);
             if let Some(id) = wanted.printer.filter(|id| current.as_ref() != Some(id)) {
                 // The engine has one printer: the one the user has chosen last, here as in the app.
@@ -189,8 +195,14 @@ fn answer(engine: &'static Engine, command: &str, args: Value) -> Result<Value> 
                 engine.select_printer(printer)?;
             }
             // The page is as large as the paper already, with the margins the app gave it.
-            let options =
-                PrintOptions { paper: wanted.paper, quality: wanted.quality, copies: wanted.copies, fit: FitMode::Actual, pages: Vec::new(), darkness: 0 };
+            let options = PrintOptions {
+                paper: wanted.paper,
+                quality: wanted.quality,
+                copies: wanted.copies,
+                fit: FitMode::Actual,
+                pages: Vec::new(),
+                darkness: 0,
+            };
             // Held until the job is on the list, so that its first event finds it there.
             let mut service = lock(&SERVICE);
             let id = engine.start_print(PrintRequest { path: wanted.path, title: wanted.title.clone(), options })?;
@@ -264,7 +276,12 @@ pub fn work_dir(cache: &Path) -> PathBuf {
 }
 
 #[no_mangle]
-extern "system" fn Java_tw_swiftprint_device_Native_request(mut env: JNIEnv, _this: JObject, command: JString, args: JString) -> jstring {
+extern "system" fn Java_tw_swiftprint_device_Native_request(
+    mut env: JNIEnv,
+    _this: JObject,
+    command: JString,
+    args: JString,
+) -> jstring {
     let failed = || json!({ "error": notice::error_sentence(ErrorCode::Internal) });
     // A panic must not travel into Java.
     let result = catch_unwind(AssertUnwindSafe(|| -> jni::errors::Result<Value> {
