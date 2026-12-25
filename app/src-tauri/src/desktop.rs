@@ -82,7 +82,7 @@ pub async fn pick_files(app: &AppHandle) -> Result<Vec<PathBuf>> {
 }
 
 pub async fn pick_driver(app: &AppHandle) -> Result<Option<PathBuf>> {
-    let dialog = dialog(app, "選擇 Brother 驅動程式").add_filter("驅動程式安裝檔", &["exe", "inf"]);
+    let dialog = dialog(app, "選擇 Brother 驅動程式").add_filter("驅動程式安裝檔", &["exe", "inf", "cab", "zip"]);
     ask(|answer| dialog.pick_file(answer)).await.map(local).transpose()
 }
 

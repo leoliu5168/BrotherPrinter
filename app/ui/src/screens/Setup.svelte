@@ -40,7 +40,7 @@
         <p class="muted">現在 Word、Excel、瀏覽器按列印，就會看到「{app.printer?.name}」。</p>
       {:else}
         <h1>讓每個程式都能用這台印表機</h1>
-        <p class="muted">一鍵把 {app.printer?.name ?? '印表機'} 裝進 Windows。這個 App 本身不需要安裝驅動就能列印和掃描。</p>
+        <p class="muted">一鍵把 {app.printer?.name ?? '印表機'} 裝進 Windows。這台電腦沒有驅動程式時，會自動從 Microsoft 下載（約 4 MB）。</p>
       {/if}
     </div>
     <button class="btn btn-go btn-big" data-act="start-setup" disabled={running} onclick={() => start()}>{needsDriver && running ? '等待下載' : running ? '安裝中' : finished ? '重新安裝' : '一鍵安裝'}</button>

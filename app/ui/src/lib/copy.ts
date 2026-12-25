@@ -389,7 +389,7 @@ export function expectedChecks(os: string): CheckId[] {
 
 export const setupCopy = {
   findPrinter: { title: '找到印表機', hint: '在網路上確認它的位址' },
-  findDriver: { title: '尋找驅動程式', hint: '先看 Windows 裡有沒有，再看下載資料夾' },
+  findDriver: { title: '尋找驅動程式', hint: '先看這台電腦有沒有，沒有就從 Microsoft 下載' },
   installDriver: { title: '安裝驅動程式', hint: 'Windows 會詢問是否允許，請按「是」' },
   createPort: { title: '建立網路連線', hint: '告訴 Windows 印表機在哪裡' },
   addPrinter: { title: '加入印表機', hint: '讓 Word、瀏覽器都看得到它' },
