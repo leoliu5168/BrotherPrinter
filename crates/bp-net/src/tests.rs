@@ -87,7 +87,7 @@ async fn status_survives_bad_networks() {
     assert_eq!(fetch_status(sim.ip, ports(&sim)).await.state, DeviceState::Unknown);
 
     let gone = ports(&sim);
-    drop(sim);
+    sim.stop().await;
     let started = Instant::now();
     assert_eq!(fetch_status(Ipv4Addr::LOCALHOST.into(), gone).await.state, DeviceState::Offline);
     assert!(started.elapsed() < Duration::from_millis(3300));
@@ -106,12 +106,13 @@ async fn waking_up() {
         assert_eq!(job, b"\x1b%-12345X\x1b%-12345X");
     }
 
-    // Nothing there: a clear answer, not a long wait.
+    // Nothing there: a clear answer, not a long wait. Windows itself takes two seconds to report
+    // a closed port.
     let gone = ports(&sim);
-    drop(sim);
+    sim.stop().await;
     let started = Instant::now();
     assert_eq!(wake(Ipv4Addr::LOCALHOST.into(), gone, &ctx).await.unwrap_err().code, ErrorCode::Unreachable);
-    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(started.elapsed() < Duration::from_secs(if cfg!(windows) { 6 } else { 4 }));
 }
 
 #[tokio::test]
@@ -210,7 +211,7 @@ async fn probe_one_address() {
     sim.set(|o| o.snmp_off = true);
     let hit = probe(sim.ip, p).await.unwrap();
     assert_eq!((hit.id.as_str(), hit.can_print, hit.can_scan), ("127.0.0.1", true, true));
-    drop(sim);
+    sim.stop().await;
     assert_eq!(probe(Ipv4Addr::LOCALHOST.into(), p).await.unwrap_err().code, ErrorCode::Unreachable);
 }
 
@@ -301,7 +302,7 @@ async fn scan_problems() {
     decode(&page.path);
 
     let gone = ports(&fresh);
-    drop(fresh);
+    fresh.stop().await;
     let e = scan(Ipv4Addr::LOCALHOST.into(), gone, &request(100, ScanColor::Color), &dir.0, &ctx).await.unwrap_err();
     assert_eq!(e.code, Unreachable);
 }
@@ -438,7 +439,7 @@ async fn troubleshooting() {
     let (all, _) = collect(Some(printer.clone()), p).await;
     assert_eq!(outcome(&all, CheckId::AddressChanged), (Fail, Some(FixId::Rediscover)));
 
-    drop(sim);
+    sim.stop().await;
     let (all, took) = collect(Some(printer), p).await;
     assert_eq!(outcome(&all, CheckId::PrinterReachable), (Fail, Some(FixId::Rediscover)));
     assert_eq!(outcome(&all, CheckId::PrintPort).0, Skipped);

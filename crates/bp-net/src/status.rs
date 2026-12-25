@@ -181,6 +181,7 @@ pub async fn wake(ip: IpAddr, ports: Ports, ctx: &JobCtx) -> Result<()> {
     let work = async {
         let mut refused: Option<Instant> = None;
         loop {
+            let attempt = Instant::now();
             match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect((ip, ports.raw))).await {
                 Ok(Ok(mut socket)) => {
                     let _ = socket.write_all(b"\x1b%-12345X\x1b%-12345X").await;
@@ -188,9 +189,10 @@ pub async fn wake(ip: IpAddr, ports: Ports, ctx: &JobCtx) -> Result<()> {
                     return Ok(());
                 }
                 // Something at this address actively says no. A printer that is starting up does
-                // that for a moment, while its SNMP side already answers at once.
+                // that for a moment, while its SNMP side already answers at once. (Windows takes
+                // two seconds to say that a port is closed.)
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    if refused.get_or_insert_with(Instant::now).elapsed() > REFUSED_LIMIT {
+                    if refused.get_or_insert(attempt).elapsed() > REFUSED_LIMIT {
                         return Err(AppError::new(ErrorCode::Unreachable, format!("{ip}:{} refused the connection", ports.raw)));
                     }
                 }

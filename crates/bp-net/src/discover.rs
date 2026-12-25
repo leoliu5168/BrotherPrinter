@@ -1,14 +1,16 @@
 //! Finding the machine: SNMP broadcast, a unicast SNMP sweep and mDNS, all at once.
 //!
-//! Everything goes over two UDP sockets, so a sweep of 254 addresses costs a few milliseconds
-//! and no connections.
+//! Everything goes over a handful of UDP sockets, so a sweep of 254 addresses costs a few
+//! milliseconds and no connections.
 use crate::snmp::{self, Value};
 use crate::status::tcp_open;
 use crate::Ports;
 use bp_types::*;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::task::Poll;
 use std::time::Duration;
+use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -17,6 +19,11 @@ const MDNS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251
 /// A sleeping machine or a lossy network needs more than one question.
 const ROUNDS_MS: [u64; 4] = [0, 500, 1300, 2400];
 const RUN: Duration = Duration::from_millis(4000);
+/// On Linux and Android a packet to an address that nobody has stays in the send queue of its
+/// socket until ARP gives up, three seconds later. About 280 of them fill the queue: with one
+/// socket the sweep stood still in the middle of the network, and a printer in the second half
+/// was asked too late. All rounds to this many addresses fit.
+const PER_SOCKET: usize = 32;
 const IDENTIFY: [&str; 4] = [snmp::DEVICE_ID, snmp::SERIAL, snmp::MAC, snmp::SYS_DESCR];
 
 pub struct Plan {
@@ -69,8 +76,13 @@ pub fn run(ports: Ports, plan: Plan, cancel: CancellationToken) -> mpsc::Receive
 
 async fn search(ports: Ports, plan: Plan, tx: &mpsc::Sender<DiscoveryEvent>) -> usize {
     let started = Instant::now();
-    let Ok(socket) = snmp::socket_for(Ipv4Addr::UNSPECIFIED.into()).await else { return 0 };
-    let _ = socket.set_broadcast(true);
+    let targets: Vec<Ipv4Addr> = plan.broadcast.iter().chain(&plan.sweep).copied().collect();
+    let mut sockets = Vec::new();
+    for _ in targets.chunks(PER_SOCKET) {
+        let Ok(socket) = snmp::socket_for(Ipv4Addr::UNSPECIFIED.into()).await else { break };
+        let _ = socket.set_broadcast(true);
+        sockets.push(socket);
+    }
     let mdns = snmp::socket_for(Ipv4Addr::UNSPECIFIED.into()).await.ok().filter(|_| plan.mdns);
 
     let names: Vec<_> = IDENTIFY.iter().map(|o| snmp::oid(o)).collect();
@@ -84,14 +96,15 @@ async fn search(ports: Ports, plan: Plan, tx: &mpsc::Sender<DiscoveryEvent>) -> 
             if let Some(mdns) = &mdns {
                 let _ = mdns.send_to(&mdns_question(), MDNS).await;
             }
-            for (i, ip) in plan.broadcast.iter().chain(&plan.sweep).enumerate() {
-                for packet in [&v2, &v1] {
-                    let _ = socket.send_to(packet, (*ip, ports.snmp)).await;
+            for (socket, targets) in sockets.iter().zip(targets.chunks(PER_SOCKET)) {
+                for (ip, packet) in targets.iter().flat_map(|ip| [(ip, &v2), (ip, &v1)]) {
+                    let sent = socket.send_to(packet, (*ip, ports.snmp));
+                    if tokio::time::timeout(Duration::from_millis(20), sent).await.is_err() {
+                        break; // full after all; the others must not wait for it
+                    }
                 }
                 // Home routers drop bursts of packets to unknown addresses.
-                if i % 32 == 31 {
-                    tokio::time::sleep(Duration::from_millis(4)).await;
-                }
+                tokio::time::sleep(Duration::from_millis(4)).await;
             }
         }
         std::future::pending::<()>().await
@@ -117,7 +130,7 @@ async fn search(ports: Ports, plan: Plan, tx: &mpsc::Sender<DiscoveryEvent>) -> 
                 }
                 None
             }
-            (n, from) = datagram(&socket, &mut buf) => match snmp::parse(&buf[..n]) {
+            (n, from) = datagram(&sockets, &mut buf) => match snmp::parse(&buf[..n]) {
                 Some(reply) if reply.values.len() == IDENTIFY.len() => {
                     let values: Vec<Value> = reply.values.into_iter().map(|(_, v)| v).collect();
                     let known = identify(from.ip(), &values, DiscoverySource::SnmpBroadcast);
@@ -129,7 +142,7 @@ async fn search(ports: Ports, plan: Plan, tx: &mpsc::Sender<DiscoveryEvent>) -> 
                 Some(reply) if reply.v1 && reply.values.iter().any(|(_, v)| is_brother(v)) => Some((from.ip(), DiscoverySource::SnmpBroadcast)),
                 _ => None,
             },
-            (_, from) = async { match &mdns { Some(s) => datagram(s, &mut mdns_buf).await, None => std::future::pending().await } } => {
+            (_, from) = async { match &mdns { Some(s) => datagram(std::slice::from_ref(s), &mut mdns_buf).await, None => std::future::pending().await } } => {
                 Some((from.ip(), DiscoverySource::Mdns))
             }
             Some(printer) = probed.recv() => {
@@ -152,16 +165,26 @@ async fn search(ports: Ports, plan: Plan, tx: &mpsc::Sender<DiscoveryEvent>) -> 
     found.len()
 }
 
-/// The next answer. Windows also reports every computer that has no SNMP as a failed read (10054).
-/// `select!` would drop the branch then and look again only at the next tick, one per tick, while
-/// the printer's answer waits behind them.
-async fn datagram(socket: &UdpSocket, buf: &mut [u8]) -> (usize, SocketAddr) {
-    loop {
-        match socket.recv_from(buf).await {
-            Ok(hit) => return hit,
-            Err(_) => tokio::task::yield_now().await,
+/// The next answer on any of the sockets.
+///
+/// Windows also reports every computer that has no SNMP as a failed read (10054). `select!` would
+/// drop the branch then and look again only at the next tick, one per tick, while the printer's
+/// answer waits behind them.
+async fn datagram(sockets: &[UdpSocket], buf: &mut [u8]) -> (usize, SocketAddr) {
+    std::future::poll_fn(|cx| {
+        for socket in sockets {
+            loop {
+                let mut read = ReadBuf::new(buf);
+                match socket.poll_recv_from(cx, &mut read) {
+                    Poll::Ready(Ok(from)) => return Poll::Ready((read.filled().len(), from)),
+                    Poll::Ready(Err(_)) => {}
+                    Poll::Pending => break,
+                }
+            }
         }
-    }
+        Poll::Pending
+    })
+    .await
 }
 
 async fn report(found: &mut HashMap<String, Printer>, printer: Printer, tx: &mpsc::Sender<DiscoveryEvent>) {

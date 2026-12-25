@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 pub const SERIAL: &str = "E73999A1N000042";
@@ -146,7 +147,9 @@ pub struct Sim {
     pub scan: u16,
     pub http: u16,
     shared: Arc<Shared>,
-    _stop: DropGuard,
+    /// They own the listening sockets.
+    servers: Vec<JoinHandle<()>>,
+    stop: DropGuard,
 }
 
 impl Sim {
@@ -168,23 +171,38 @@ impl Sim {
         });
         let stop = CancellationToken::new();
         let port = |a: std::io::Result<SocketAddr>| a.expect("local address").port();
-        let sim = Self {
+        let mut sim = Self {
             ip,
             snmp: port(udp.local_addr()),
             raw: port(raw.local_addr()),
             scan: port(scan.local_addr()),
             http: port(http.local_addr()),
             shared: shared.clone(),
-            _stop: stop.clone().drop_guard(),
+            servers: Vec::new(),
+            stop: stop.clone().drop_guard(),
         };
-        tokio::spawn(stop.clone().run_until_cancelled_owned(snmp::serve(udp, shared.clone())));
-        serve(raw, &stop, &shared, |s, shared| async move { print(s, shared).await });
-        serve(scan, &stop, &shared, |s, shared| async move {
-            shared.touch().await;
-            scanner::serve(s, shared).await
-        });
-        serve(http, &stop, &shared, |s, _| async move { web(s).await });
+        let snmp = stop.clone().run_until_cancelled_owned(snmp::serve(udp, shared.clone()));
+        sim.servers = vec![
+            tokio::spawn(async move {
+                snmp.await;
+            }),
+            serve(raw, &stop, &shared, |s, shared| async move { print(s, shared).await }),
+            serve(scan, &stop, &shared, |s, shared| async move {
+                shared.touch().await;
+                scanner::serve(s, shared).await
+            }),
+            serve(http, &stop, &shared, |s, _| async move { web(s).await }),
+        ];
         sim
+    }
+
+    /// Switch the machine off and wait until its ports are closed. After a mere drop the system
+    /// goes on accepting connections until the servers have had their turn.
+    pub async fn stop(self) {
+        drop(self.stop);
+        for server in self.servers {
+            let _ = server.await;
+        }
     }
 
     /// Change the machine while it runs.
@@ -209,7 +227,7 @@ impl Sim {
     }
 }
 
-fn serve<F, Fut>(listener: TcpListener, stop: &CancellationToken, shared: &Arc<Shared>, handle: F)
+fn serve<F, Fut>(listener: TcpListener, stop: &CancellationToken, shared: &Arc<Shared>, handle: F) -> JoinHandle<()>
 where
     F: Fn(TcpStream, Arc<Shared>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = std::io::Result<()>> + Send + 'static,
@@ -226,7 +244,7 @@ where
                 let _ = work.await;
             }));
         }
-    });
+    })
 }
 
 async fn print(mut socket: TcpStream, shared: Arc<Shared>) -> std::io::Result<()> {
