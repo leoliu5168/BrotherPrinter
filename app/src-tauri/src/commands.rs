@@ -41,6 +41,7 @@ pub fn all() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         cancel_job,
         running_jobs,
         page_image,
+        card_preview,
         rotate_page,
         delete_page,
         save_scan,
@@ -235,6 +236,11 @@ async fn running_jobs(shell: State<'_, Shell>) -> Result<Vec<JobUpdate>> {
 #[tauri::command]
 async fn page_image(shell: State<'_, Shell>, page_id: String, max_px: u32) -> Result<Response> {
     shell.engine.page_image(&page_id, max_px).await.map(Response::new)
+}
+
+#[tauri::command]
+async fn card_preview(shell: State<'_, Shell>, side: CopySide) -> Result<Response> {
+    shell.engine.card_preview(side).await.map(Response::new)
 }
 
 #[tauri::command]

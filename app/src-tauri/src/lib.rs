@@ -96,6 +96,9 @@ pub(crate) fn page_ready(app: &AppHandle) {
     let shell = app.shell();
     let paths = lock(&shell.waiting).take();
     events::catch_up(app, &mut lock(&shell.jobs));
+    // The first answer of the printer came before the page could hear it, and the next is up to 45
+    // seconds away.
+    shell.engine.repeat_status();
     if let Some(paths) = paths.filter(|p| !p.is_empty()) {
         events::open_files(app, &paths);
     }

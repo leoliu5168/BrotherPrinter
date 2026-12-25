@@ -267,11 +267,30 @@ async function many(size, letters) {
   await i.page.waitForSelector('dialog [data-act=copy-go]');
   await i.page.waitForTimeout(400);
   await free(i, `${tag}-card-turn`);
-  if (!/證件翻面/.test(await i.page.innerText('dialog'))) problems.push(`${tag}: does not say to turn the card`);
+  if (!/翻到背面[^]*左右翻/.test(await i.page.innerText('dialog'))) problems.push(`${tag}: does not say how to turn the card`);
   await i.page.click('dialog [data-act=copy-go]');
   await i.page.waitForSelector('.pct');
   await free(i, `${tag}-card-2`);
   await stays(i, `${tag}-card-2`, ikeys);
+  // Both sides are shown before anything is printed; one that is upside down is put right.
+  await i.page.waitForSelector('dialog [data-act=turn-back]');
+  await i.page.waitForFunction(() => document.querySelectorAll('dialog .card img').length === 2);
+  await i.page.click('dialog [data-act=turn-back]');
+  await i.page.waitForTimeout(400);
+  const cut = await i.page.evaluate(() =>
+    [...document.querySelectorAll('dialog .card')].some((c) => {
+      const [a, b] = [c, c.querySelector('img')].map((e) => e.getBoundingClientRect());
+      return b.left < a.left - 1 || b.top < a.top - 1 || b.right > a.right + 1 || b.bottom > a.bottom + 1 || b.height < 60;
+    }),
+  );
+  if (cut) problems.push(`${tag}: a side of the card is not shown as a whole`);
+  if ((await i.page.locator('dialog .card.turned').count()) !== 1) problems.push(`${tag}: the back is not turned`);
+  await free(i, `${tag}-card-check`);
+  await i.page.click('dialog [data-act=scan-back-again]');
+  await i.page.waitForSelector('dialog >> text=左右翻面');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('dialog [data-act=turn-back]');
+  await i.page.click('dialog [data-act=copy-go]');
   await i.page.waitForSelector('[data-act=start-copy] >> visible=true');
   if (await i.page.isVisible('dialog')) problems.push(`${tag}: asks for paper after a card on one page`);
   // The other two ways, and back to paper.
@@ -287,6 +306,8 @@ async function many(size, letters) {
   await i.page.click('.strip .act');
   await pick('正反兩面');
   await start(i.page, 'start-copy');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('dialog [data-act=turn-back]');
   await i.page.click('dialog [data-act=copy-go]');
   await i.page.waitForSelector('dialog >> text=不要翻面');
   await i.page.click('dialog [data-act=copy-go]');

@@ -62,6 +62,8 @@ export interface Api {
   runningJobs(): Promise<JobUpdate[]>;
   cancelJob(id: string): Promise<void>;
   pageImage(pageId: string, maxPx: number): Promise<Blob>;
+  /** A side of a card that has been scanned and not printed yet. */
+  cardPreview(side: 'front' | 'back'): Promise<Blob>;
   rotatePage(pageId: string): Promise<ScannedPage>;
   deletePage(pageId: string): Promise<void>;
   /** Asks where to save where that is customary. Resolves to a readable place, or null when cancelled. */

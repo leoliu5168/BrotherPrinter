@@ -49,6 +49,7 @@
 | `cancel_job` | `{id}` | – |
 | `running_jobs` | – | `JobUpdate[]`（畫面重開時，讓還在跑的工作看得見） |
 | `page_image` | `{pageId, maxPx}` | `ArrayBuffer` JPEG |
+| `card_preview` | `{side}` | JPEG（證件已掃、還沒印的那一面） |
 | `rotate_page` / `delete_page` | `{pageId}` | `ScannedPage` / – |
 | `save_scan` | `{pageIds, format, name}` | `string \| null` 可讀的存放位置；電腦會先問位置，手機存到 下載/SwiftPrint |
 | `share_scan` | `{pageIds, format, name}` | –（手機開分享選單，電腦開啟檔案所在資料夾） |
@@ -130,4 +131,4 @@ PJL 標頭 + `ESC *b1030m` 壓縮點陣（DeviceID 的 `CMD:PJL,XL2HB`）。格�
 
 ## 影印證件
 
-`CopyRequest.card` 不是空的時候，只以 600 dpi 掃玻璃左上角一張 A6 的範圍，`bp-engine/src/card.rs` 找出證件、把底色變白，並照原尺寸排在紙上。`onePage` 兩面上下排在同一面（和機器上的「2 in 1 (ID)」鍵一樣，掃完背面就印），`bothSides` 兩面都置中，翻面後正好相對。找不到證件的邊時，就取請使用者放的左上角那一塊。
+`CopyRequest.card` 不是空的時候，只以 600 dpi 掃玻璃左上角一張 A6 的範圍，`bp-engine/src/card.rs` 找出證件、把底色變白，並照原尺寸排在紙上。掃完背面先讓使用者看兩面的方向（`card_preview`），倒的那面用 `upsideDown` 轉正，再以 `side: print` 印。`onePage` 兩面上下排在同一面（和機器上的「2 in 1 (ID)」鍵一樣），`bothSides` 兩面都置中，翻面後正好相對。找不到證件的邊時，就取請使用者放的左上角那一塊。

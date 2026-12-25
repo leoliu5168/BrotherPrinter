@@ -55,6 +55,9 @@ pub struct Engine {
     _alive: Arc<DropGuard>,
 }
 
+/// A scanned side and its resolution.
+type Side = (PathBuf, u16);
+
 pub(crate) struct Inner {
     ports: Ports,
     rt: Handle,
@@ -74,8 +77,8 @@ pub(crate) struct Inner {
     paper_log: Mutex<String>,
     /// Jobs that are not over, as last told. For a page that is opened while they run.
     running: Mutex<BTreeMap<String, JobUpdate>>,
-    /// The front of a two-sided copy, until its back is on the paper.
-    copy_front: Mutex<Option<(PathBuf, u16)>>,
+    /// Scanned sides of a copy that are still to be printed: front and back.
+    copy_kept: Mutex<[Option<Side>; 2]>,
     visible: watch::Sender<bool>,
     poll_now: Notify,
     discovery: Mutex<Option<CancellationToken>>,
@@ -120,7 +123,7 @@ impl Engine {
             deaf_counter: AtomicBool::new(false),
             paper_log: Mutex::default(),
             running: Mutex::default(),
-            copy_front: Mutex::new(None),
+            copy_kept: Mutex::default(),
             visible: watch::channel(true).0,
             poll_now: Notify::new(),
             discovery: Mutex::new(None),
@@ -198,6 +201,15 @@ impl Engine {
 
     pub fn refresh_status(&self) {
         self.inner.poll_now.notify_one();
+    }
+
+    /// For a page that has just begun to listen: what is known now, and then what is new.
+    pub fn repeat_status(&self) {
+        let known = lock(&self.inner.status).clone();
+        if let Some(status) = known {
+            self.inner.emit(Event::Status(status));
+        }
+        self.refresh_status();
     }
 
     /// Pauses polling while the window is hidden or minimised.
@@ -295,6 +307,14 @@ impl Engine {
             let _ = tokio::fs::remove_file(&path).await;
             result
         }))
+    }
+
+    /// A scanned side of a card as it will be printed, for the user to look at first.
+    pub async fn card_preview(&self, side: CopySide) -> Result<Vec<u8>> {
+        let nth = usize::from(side == CopySide::Back);
+        let kept = lock(&self.inner.copy_kept)[nth].clone();
+        let (path, dpi) = kept.ok_or_else(|| AppError::new(ErrorCode::Internal, "this side has not been scanned"))?;
+        blocking(move || card::picture(&card::cut(&pages::decode_gray(&path, dpi)?, false))).await
     }
 
     pub fn cancel_job(&self, id: &str) {
@@ -619,39 +639,49 @@ impl Inner {
     }
 
     async fn copy(self: &Arc<Self>, request: &CopyRequest, ctx: &JobCtx) -> Result<()> {
-        let (path, dpi) = if request.side == CopySide::Finish {
-            let kept = lock(&self.copy_front).take();
-            kept.ok_or_else(|| AppError::new(ErrorCode::Internal, "the front has not been scanned"))?
-        } else {
-            self.scan_original(request, ctx).await?
-        };
-        if request.side == CopySide::Front {
-            // Another front that was never finished makes room.
-            if let Some((old, _)) = lock(&self.copy_front).replace((path, dpi)) {
-                let _ = std::fs::remove_file(old);
+        const FRONT: usize = 0;
+        const BACK: usize = 1;
+        let print: &[usize] = match (request.side, request.card) {
+            (CopySide::Front, _) => {
+                let side = self.scan_original(request, ctx).await?;
+                // Sides that were never finished make room.
+                self.forget_sides(&[FRONT, BACK]);
+                lock(&self.copy_kept)[FRONT] = Some(side);
+                return Ok(());
             }
-            return Ok(());
-        }
-        // Both sides of a card on one page: the front goes with the back.
-        let front = match request.card {
-            Some(CardCopy::OnePage) if request.side == CopySide::Back => {
-                let kept = lock(&self.copy_front).clone();
-                Some(kept.ok_or_else(|| AppError::new(ErrorCode::Internal, "the front has not been scanned"))?)
+            (CopySide::Back, Some(_)) => {
+                let side = self.scan_original(request, ctx).await?;
+                self.forget_sides(&[BACK]);
+                lock(&self.copy_kept)[BACK] = Some(side);
+                return Ok(());
             }
-            _ => None,
+            (CopySide::Single | CopySide::Back, _) => {
+                let side = self.scan_original(request, ctx).await?;
+                let result = self.print_original(request, vec![(side.clone(), request.upside_down[FRONT])], ctx).await;
+                let _ = tokio::fs::remove_file(&side.0).await;
+                return result;
+            }
+            (CopySide::Print, Some(CardCopy::OnePage)) => &[FRONT, BACK],
+            (CopySide::Print, _) => &[BACK],
+            (CopySide::Finish, _) => &[FRONT],
         };
-        let result = self.print_original(request, front.as_ref(), &path, dpi, ctx).await;
-        if let (Some((front, _)), Ok(())) = (&front, &result) {
-            lock(&self.copy_front).take();
-            let _ = tokio::fs::remove_file(front).await;
+        let sides: Option<Vec<_>> = {
+            let kept = lock(&self.copy_kept);
+            print.iter().map(|n| kept[*n].clone().map(|side| (side, request.upside_down[*n]))).collect()
+        };
+        let sides = sides.ok_or_else(|| AppError::new(ErrorCode::Internal, "this side has not been scanned"))?;
+        // Kept for another try when it fails, for instance after a paper jam.
+        self.print_original(request, sides, ctx).await?;
+        self.forget_sides(print);
+        Ok(())
+    }
+
+    fn forget_sides(&self, which: &[usize]) {
+        for n in which {
+            if let Some((path, _)) = lock(&self.copy_kept)[*n].take() {
+                let _ = std::fs::remove_file(path);
+            }
         }
-        if request.side == CopySide::Finish && result.is_err() {
-            // For another try, for instance after a paper jam.
-            *lock(&self.copy_front) = Some((path, dpi));
-        } else {
-            let _ = tokio::fs::remove_file(&path).await;
-        }
-        result
     }
 
     async fn scan_original(self: &Arc<Self>, request: &CopyRequest, ctx: &JobCtx) -> Result<(PathBuf, u16)> {
@@ -673,20 +703,17 @@ impl Inner {
         Ok((page.path, page.dpi))
     }
 
-    async fn print_original(
-        self: &Arc<Self>,
-        request: &CopyRequest,
-        front: Option<&(PathBuf, u16)>,
-        path: &Path,
-        dpi: u16,
-        ctx: &JobCtx,
-    ) -> Result<()> {
+    /// Each side with whether it has to be turned round.
+    async fn print_original(self: &Arc<Self>, request: &CopyRequest, sides: Vec<(Side, bool)>, ctx: &JobCtx) -> Result<()> {
         ctx.report(JobPhase::Processing, None, None, None);
-        let sides: Vec<_> = front.cloned().into_iter().chain([(path.to_path_buf(), dpi)]).collect();
         let (card, paper) = (request.card.is_some(), request.paper);
         let gray = blocking(move || {
-            let mut pages = sides.iter().map(|(path, dpi)| pages::decode_gray(path, *dpi)).collect::<Result<Vec<_>>>()?;
-            Ok(if card { card::lay_out(&pages, paper) } else { pages.remove(0) })
+            if card {
+                let cut = |((path, dpi), turned): &(Side, bool)| Ok(card::cut(&pages::decode_gray(path, *dpi)?, *turned));
+                return Ok(card::lay_out(&sides.iter().map(cut).collect::<Result<Vec<_>>>()?, paper));
+            }
+            let ((path, dpi), _) = &sides[0];
+            pages::decode_gray(path, *dpi)
         })
         .await?;
         let options = PrintOptions {

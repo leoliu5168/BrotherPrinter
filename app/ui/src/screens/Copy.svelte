@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import BothSides from '../components/BothSides.svelte';
+  import CardCheck from '../components/CardCheck.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Dock from '../components/Dock.svelte';
   import Glass from '../components/Glass.svelte';
@@ -105,7 +106,7 @@
         <div class="pair">
         <button class="btn btn-line btn-big" data-act="copy-stop" onclick={stop}>不印了</button>
         <button class="btn btn-go btn-big btn-wide btn-start" data-act="copy-step" disabled={!!both.job} onclick={() => (both.failed ? app.copyStep() : (both.ask = true))}>
-          <Icon name="copy" />{both.job ? '進行中' : both.failed ? '再試一次' : both.step === 'finish' ? '印另一面' : card ? '掃背面' : '掃第二面'}
+          <Icon name="copy" />{both.job ? '進行中' : both.failed ? '再試一次' : turn?.key}
         </button>
         </div>
       {:else}
@@ -119,10 +120,13 @@
 
 {#if both?.ask && !both.job}
   <Dialog title={turn?.before ?? ''} onclose={later}>
-    {#if both.step === 'back'}<TurnOver {card} />{:else}<PutBack />{/if}
+    {#if both.step === 'back'}<TurnOver {card} />
+    {:else if both.step === 'print'}<CardCheck bind:turned={both.upsideDown} nonce={String(app.copySeen)} />
+    {:else}<PutBack />{/if}
     <div class="acts">
       <button class="btn btn-go btn-big btn-start" data-act="copy-go" onclick={() => app.copyStep()}>{turn?.go}</button>
-      <button class="btn btn-line btn-big" onclick={later}>等一下</button>
+      {#if both.step === 'print'}<button class="btn btn-line btn-big" data-act="scan-back-again" onclick={() => app.scanBackAgain()}>重掃背面</button>
+      {:else}<button class="btn btn-line btn-big" onclick={later}>等一下</button>{/if}
     </div>
   </Dialog>
 {/if}

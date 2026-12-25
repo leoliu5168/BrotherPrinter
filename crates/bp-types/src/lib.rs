@@ -331,6 +331,9 @@ pub struct CopyRequest {
     /// An identity card or the like instead of a sheet of paper.
     #[serde(default)]
     pub card: Option<CardCopy>,
+    /// Front and back of the card, as they lay on the glass: which of them has to be turned round.
+    #[serde(default)]
+    pub upside_down: [bool; 2],
     #[serde(default)]
     pub side: CopySide,
     /// As in [`PrintOptions`], for the back.
@@ -343,7 +346,7 @@ pub struct CopyRequest {
 #[serde(rename_all = "camelCase")]
 pub enum CardCopy {
     /// One above the other on the same side of the paper, as the machine's own key does it.
-    /// [`CopySide::Back`] prints both and nothing is left to finish.
+    /// [`CopySide::Print`] prints both and nothing is left to finish.
     OnePage,
     /// Exactly behind each other on both sides of the paper.
     BothSides,
@@ -360,8 +363,11 @@ pub enum CopySide {
     Single,
     /// Scan the front and keep it.
     Front,
-    /// Scan the back and print it.
+    /// Scan the back and print it. The back of a card is only kept, so that the user can look at both
+    /// sides first.
     Back,
+    /// Print a card whose sides are kept: both, or the back when the front follows on the other side.
+    Print,
     /// Print the front that was kept.
     Finish,
 }

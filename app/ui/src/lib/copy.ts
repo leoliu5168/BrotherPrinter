@@ -438,17 +438,25 @@ export const sidesCopy = {
 type Step = Exclude<CopySide, 'single'>;
 
 /** Between two steps the user has something to do: what, and the key for "done". */
-export function copyTurn(step: Step, card: CardCopy | null): { before: string; go: string } {
-  if (step === 'back') return card ? { before: '正面掃好了，把證件翻面', go: '翻好了，掃背面' } : { before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面' };
-  return { before: '一面印好了，把紙放回去印另一面', go: '放好了，印另一面' };
+export function copyTurn(step: Step, card: CardCopy | null): { before: string; go: string; key: string } {
+  if (step === 'back')
+    return card
+      ? { before: '正面掃好了，把證件翻到背面', go: '翻好了，掃背面', key: '掃背面' }
+      : { before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面', key: '掃第二面' };
+  if (step === 'print') return { before: '印之前看一下方向', go: '方向正確，列印', key: '看一下再印' };
+  return { before: '一面印好了，把紙放回去印另一面', go: '放好了，印另一面', key: '印另一面' };
 }
 
-/** What a step does. Both sides are scanned first; the second step scans and then prints. */
+/**
+ * What a step does. Both sides are scanned first. The second step for a sheet of paper scans and then
+ * prints; for a card the user looks at both sides in between, so printing is a step of its own.
+ */
 export function copyDoing(step: Step, scanned: boolean, card: CardCopy | null): { text: string; nth: number } {
   if (step === 'front') return { text: card ? '掃正面' : '掃第一面', nth: 1 };
   if (step === 'finish') return { text: '印另一面', nth: 4 };
-  if (!scanned) return { text: card ? '掃背面' : '掃第二面', nth: 2 };
-  return { text: card === 'onePage' ? '正反面都掃好了，正在印' : '兩面都掃好了，先印一面', nth: 3 };
+  if (step === 'print') return { text: card === 'onePage' ? '正在印證件' : '先印一面', nth: 3 };
+  if (card) return { text: '掃背面', nth: 2 };
+  return scanned ? { text: '兩面都掃好了，先印一面', nth: 3 } : { text: '掃第二面', nth: 2 };
 }
 export const copySteps = (card: CardCopy | null) => (card === 'onePage' ? 3 : 4);
 

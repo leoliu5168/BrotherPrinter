@@ -6,8 +6,9 @@ const image = async (type: string, command: string, args: Record<string, unknown
   new Blob([await invoke<ArrayBuffer>(command, args)], { type });
 
 export function create(): Api {
+  const listening: Promise<unknown>[] = [];
   return {
-    on: (name, handler) => void listen(name, (e) => handler(e.payload as never)),
+    on: (name, handler) => void listening.push(listen(name, (e) => handler(e.payload as never))),
     appInfo: () => invoke('app_info'),
     getSettings: () => invoke('get_settings'),
     saveSettings: (settings) => invoke('save_settings', { settings }),
@@ -31,6 +32,7 @@ export function create(): Api {
     runningJobs: () => invoke('running_jobs'),
     cancelJob: (id) => invoke('cancel_job', { id }),
     pageImage: (pageId, maxPx) => image('image/jpeg', 'page_image', { pageId, maxPx }),
+    cardPreview: (side) => image('image/jpeg', 'card_preview', { side }),
     rotatePage: (pageId) => invoke('rotate_page', { pageId }),
     deletePage: (pageId) => invoke('delete_page', { pageId }),
     saveScan: (pageIds, format, name) => invoke('save_scan', { pageIds, format, name }),
@@ -44,6 +46,7 @@ export function create(): Api {
     openSaved: () => invoke('open_saved'),
     printServiceEnabled: () => invoke('print_service_enabled'),
     openPrintServiceSettings: () => invoke('open_print_service_settings'),
-    ready: () => invoke('ui_ready'),
+    // What came before anybody listened is told again now, so everybody has to.
+    ready: () => Promise.all(listening).then(() => invoke('ui_ready')),
   };
 }

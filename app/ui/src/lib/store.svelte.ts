@@ -98,9 +98,12 @@ class Store {
     ask: boolean;
     options: PrintOptions;
   } | null>(null);
+  /** Counts scans for copies, so that a new one is never shown as an old picture. */
+  copySeen = 0;
   /** A two-sided copy: the step that runs, or that waits for the user. */
   copying = $state<{
-    step: 'front' | 'back' | 'finish';
+    step: 'front' | 'back' | 'print' | 'finish';
+    upsideDown: [boolean, boolean];
     /** The scan of this step is over; what follows is printing. */
     scanned: boolean;
     job: string | null;
@@ -419,8 +422,8 @@ class Store {
   async startCopy(request: CopySettings, sides: Sides) {
     this.takeOver('copy');
     this.copying = null;
-    if (sides === 'one') return void (await this.run(this.api.startCopy({ ...request, side: 'single', turned: false })));
-    this.copying = { step: 'front', scanned: false, job: null, failed: false, ask: false, request, over: sides };
+    if (sides === 'one') return void (await this.run(this.api.startCopy({ ...request, upsideDown: [false, false], side: 'single', turned: false })));
+    this.copying = { step: 'front', upsideDown: [false, false], scanned: false, job: null, failed: false, ask: false, request, over: sides };
     await this.copyStep();
   }
   async copyStep() {
@@ -428,7 +431,9 @@ class Store {
     if (!c || c.job) return;
     c.ask = false;
     c.scanned = false;
-    const request = { ...$state.snapshot(c.request), side: c.step, turned: c.step === 'back' && c.over === 'long' };
+    // The side that is printed first stands on its head when the other follows on its back.
+    const first = c.request.card ? c.step === 'print' && c.request.card === 'bothSides' : c.step === 'back';
+    const request = { ...$state.snapshot(c.request), upsideDown: $state.snapshot(c.upsideDown), side: c.step, turned: first && c.over === 'long' };
     const id = await this.run(this.api.startCopy(request));
     if (this.copying !== c) return;
     if (!id) {
@@ -440,6 +445,11 @@ class Store {
     // It may have been quicker than its own number.
     const known = this.jobs.find((j) => j.id === id);
     if (known && isFinal(known)) this.#settle(known);
+  }
+
+  /** The back of the card once more, for instance because it had slipped. */
+  scanBackAgain() {
+    if (this.copying) Object.assign(this.copying, { step: 'back', upsideDown: [this.copying.upsideDown[0], false], ask: true, failed: false });
   }
 
   /** A job is over: what does the user have to do now? */
@@ -454,12 +464,13 @@ class Store {
     const c = this.copying;
     if (c?.job === j.id) {
       c.job = null;
+      this.copySeen++;
       if (!well) {
         // Without a front there is nothing to go on with.
         if (c.step === 'front') this.copying = null;
         else c.failed = true;
-      } else if (c.step === 'finish' || (c.step === 'back' && c.request.card === 'onePage')) this.copying = null;
-      else Object.assign(c, { step: c.step === 'front' ? 'back' : 'finish', ask: true });
+      } else if (c.step === 'finish' || (c.step === 'print' && c.request.card === 'onePage')) this.copying = null;
+      else Object.assign(c, { step: c.step === 'front' ? 'back' : c.step === 'back' && c.request.card ? 'print' : 'finish', ask: true });
     }
   }
 

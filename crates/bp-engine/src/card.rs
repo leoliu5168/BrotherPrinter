@@ -1,7 +1,7 @@
 //! Copies of identity cards: find the card on the glass, take the tint out of it, and lay it out on
 //! the paper in its own size.
 use bp_print::GrayPage;
-use bp_types::PaperSize;
+use bp_types::{AppError, ErrorCode, PaperSize, Result};
 
 /// Every card of this kind (ISO 7810 ID-1), in millimetres.
 const CARD: (f32, f32) = (85.6, 54.0);
@@ -17,6 +17,21 @@ struct Area {
     height: usize,
 }
 
+/// The card alone, without its tint.
+pub fn cut(glass: &GrayPage, upside_down: bool) -> GrayPage {
+    let area = find(glass);
+    let tone = tones(glass, area);
+    let mut pixels = Vec::with_capacity(area.width * area.height);
+    for y in area.top..area.top + area.height {
+        let row = y * glass.width as usize + area.left;
+        pixels.extend(glass.pixels[row..row + area.width].iter().map(|g| tone[usize::from(*g)]));
+    }
+    if upside_down {
+        pixels.reverse();
+    }
+    GrayPage { width: area.width as u32, height: area.height as u32, dpi: glass.dpi, pixels }
+}
+
 /// A page of `paper` with one card, or with two of them, one above the other.
 pub fn lay_out(cards: &[GrayPage], paper: PaperSize) -> GrayPage {
     let dpi = cards[0].dpi;
@@ -25,21 +40,36 @@ pub fn lay_out(cards: &[GrayPage], paper: PaperSize) -> GrayPage {
     let (width, height) = (px(w as f32 / 10.0), px(h as f32 / 10.0));
     let mut pixels = vec![255; width * height];
     for (nth, card) in cards.iter().enumerate() {
-        let area = find(card);
-        let tone = tones(card, area);
+        let (w, h) = (card.width as usize, card.height as usize);
         let middle = height as f32 * if cards.len() == 1 { ALONE } else { (nth + 1) as f32 / 3.0 };
-        let left = (width / 2).saturating_sub(area.width / 2);
-        let top = (middle as usize).saturating_sub(area.height / 2);
-        for y in 0..area.height.min(height - top) {
-            let from = (area.top + y) * card.width as usize + area.left;
+        let left = (width / 2).saturating_sub(w / 2);
+        let top = (middle as usize).saturating_sub(h / 2);
+        for (y, line) in card.pixels.chunks_exact(w).enumerate().take(height - top) {
             let to = (top + y) * width + left;
-            let n = area.width.min(width - left);
-            for (out, gray) in pixels[to..to + n].iter_mut().zip(&card.pixels[from..from + n]) {
-                *out = tone[usize::from(*gray)];
-            }
+            let n = w.min(width - left);
+            pixels[to..to + n].copy_from_slice(&line[..n]);
         }
     }
     GrayPage { width: width as u32, height: height as u32, dpi, pixels }
+}
+
+/// For the screen: a third of the size is plenty.
+pub fn picture(card: &GrayPage) -> Result<Vec<u8>> {
+    const STEP: usize = 3;
+    let (w, h) = (card.width as usize / STEP, card.height as usize / STEP);
+    let mut small = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let rows = (0..STEP).map(|dy| (y * STEP + dy) * card.width as usize + x * STEP);
+            let sum: u32 = rows.flat_map(|at| &card.pixels[at..at + STEP]).map(|g| u32::from(*g)).sum();
+            small.push((sum / (STEP * STEP) as u32) as u8);
+        }
+    }
+    let mut out = Vec::with_capacity(64 << 10);
+    jpeg_encoder::Encoder::new(&mut out, 85)
+        .encode(&small, w as u16, h as u16, jpeg_encoder::ColorType::Luma)
+        .map_err(|e| AppError::new(ErrorCode::Internal, e.to_string()))?;
+    Ok(out)
 }
 
 /// The card on the glass. What stands out from the lid is measured in squares of a millimetre; when
@@ -165,7 +195,10 @@ mod tests {
 
     #[test]
     fn both_sides_stand_in_the_middle_and_the_tint_is_gone() {
-        let page = lay_out(&[glass(4.0, 4.0, false, 205, 238), glass(15.0, 40.0, false, 190, 238)], PaperSize::A4);
+        let page = lay_out(
+            &[cut(&glass(4.0, 4.0, false, 205, 238), false), cut(&glass(15.0, 40.0, false, 190, 238), false)],
+            PaperSize::A4,
+        );
         assert_eq!((page.width, page.height), (2480, 3508));
         let inked = |x: f32, y: f32| page.pixels[(y / 25.4 * 300.0) as usize * 2480 + (x / 25.4 * 300.0) as usize];
         for middle in [99.0, 198.0] {
@@ -176,12 +209,25 @@ mod tests {
         }
         // The same place for either side alone: behind each other when the sheet is turned over.
         let dark = |card| {
-            let page = lay_out(&[card], PaperSize::A4);
+            let page = lay_out(&[cut(&card, false)], PaperSize::A4);
             let ink: Vec<_> = (0..page.pixels.len()).filter(|i| page.pixels[*i] < 200).map(|i| (i % 2480, i / 2480)).collect();
             let (l, r) = (ink.iter().map(|p| p.0).min().unwrap(), ink.iter().map(|p| p.0).max().unwrap());
             (l, r, ink[0].1)
         };
         let (a, b) = (dark(glass(4.0, 4.0, false, 205, 238)), dark(glass(16.0, 33.0, false, 205, 238)));
         assert!(a.0.abs_diff(b.0) < 18 && a.1.abs_diff(b.1) < 18 && a.2.abs_diff(b.2) < 18, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_side_that_lay_upside_down_is_turned_round() {
+        let page = lay_out(
+            &[cut(&glass(4.0, 4.0, false, 205, 238), false), cut(&glass(4.0, 4.0, false, 205, 238), true)],
+            PaperSize::A4,
+        );
+        let inked = |x: f32, y: f32| page.pixels[(y / 25.4 * 300.0) as usize * 2480 + (x / 25.4 * 300.0) as usize];
+        let photo = (15.0 - CARD.0 / 2.0, 25.0 - CARD.1 / 2.0);
+        assert!(inked(105.0 + photo.0, 99.0 + photo.1) < 120 && inked(105.0 - photo.0, 99.0 - photo.1) > 200);
+        assert!(inked(105.0 - photo.0, 198.0 - photo.1) < 120 && inked(105.0 + photo.0, 198.0 + photo.1) > 200);
+        assert!(picture(&cut(&glass(4.0, 4.0, false, 205, 238), true)).unwrap().starts_with(&[0xFF, 0xD8]));
     }
 }

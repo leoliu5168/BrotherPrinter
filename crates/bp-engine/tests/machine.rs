@@ -222,6 +222,7 @@ async fn copying() {
         darkness: 0,
         zoom_percent: 100,
         card: None,
+        upside_down: [false; 2],
         side: CopySide::Single,
         turned: false,
     };
@@ -288,6 +289,20 @@ async fn a_counter_that_stands_still_stops_nothing() {
     assert_eq!(printed(&app.sim).len(), 2);
 }
 
+/// The first answer comes before the page of the app listens. When it does, it must not have to wait for
+/// the next one, which is up to 45 seconds away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_opens_late_hears_the_state_at_once() {
+    let mut app = app("late", Options::default()).await;
+    let ready = |e| matches!(e, Event::Status(s) if s.state == DeviceState::Ready).then_some(());
+    app.engine.set_visible(true);
+    app.engine.refresh_status();
+    app.next(Duration::from_secs(10), ready).await;
+    app.sim.set(|o| o.snmp_delay = Duration::from_secs(2));
+    app.engine.repeat_status();
+    app.next(Duration::from_millis(500), ready).await;
+}
+
 /// An identity card: both sides on one page without putting any paper back, or exactly behind each
 /// other, or only one side.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -300,14 +315,17 @@ async fn copying_a_card() {
         darkness: 0,
         zoom_percent: 100,
         card: Some(card),
+        upside_down: [false; 2],
         side,
         turned,
     };
     for (request, glass, jobs) in [
         (step(CardCopy::OnePage, CopySide::Front, false), 0, 0),
-        (step(CardCopy::OnePage, CopySide::Back, false), 1, 1),
+        (step(CardCopy::OnePage, CopySide::Back, false), 1, 0),
+        (step(CardCopy::OnePage, CopySide::Print, false), 2, 1),
         (step(CardCopy::BothSides, CopySide::Front, false), 0, 1),
-        (step(CardCopy::BothSides, CopySide::Back, true), 1, 2),
+        (step(CardCopy::BothSides, CopySide::Back, false), 1, 1),
+        (step(CardCopy::BothSides, CopySide::Print, true), 2, 2),
         (step(CardCopy::BothSides, CopySide::Finish, false), 1, 3),
         (step(CardCopy::OneSide, CopySide::Single, false), 0, 4),
     ] {
@@ -317,6 +335,11 @@ async fn copying_a_card() {
         assert_eq!(last.phase, JobPhase::Done, "{request:?} {:?}", last.error);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(printed(&app.sim).len(), jobs, "{request:?}");
+        // Both can be looked at before anything is printed.
+        if request.side == CopySide::Back {
+            let [front, back] = [CopySide::Front, CopySide::Back].map(|s| app.engine.card_preview(s));
+            assert_ne!(front.await.unwrap(), back.await.unwrap());
+        }
     }
     // Only the corner of the glass is scanned, and nothing is kept.
     assert!(app.sim.scan_commands().iter().filter(|c| c.starts_with('X')).all(|c| c.contains("R=600,600")));
@@ -337,6 +360,7 @@ async fn a_copy_is_never_an_earlier_print() {
         darkness: 0,
         zoom_percent: 100,
         card: None,
+        upside_down: [false; 2],
         side: CopySide::Single,
         turned: false,
     };
@@ -395,6 +419,7 @@ async fn copying_both_sides_in_three_steps() {
         darkness: 0,
         zoom_percent: 100,
         card: None,
+        upside_down: [false; 2],
         side,
         turned,
     };
