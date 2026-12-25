@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_bp_device::{DeviceEvent, DeviceExt, WifiInfo};
 
@@ -96,6 +96,9 @@ pub(crate) fn page_ready(app: &AppHandle) {
     let shell = app.shell();
     let paths = lock(&shell.waiting).take();
     events::catch_up(app, &mut lock(&shell.jobs));
+    // The first answer of the printer came before the page could hear it, and the next is up to 45
+    // seconds away.
+    shell.engine.repeat_status();
     if let Some(paths) = paths.filter(|p| !p.is_empty()) {
         events::open_files(app, &paths);
     }
@@ -153,6 +156,9 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// For telling the printer the end of what it was receiving when the app is closed.
+pub const CLOSING_TIME: Duration = Duration::from_secs(4);
+
 fn device_event(app: &AppHandle, event: DeviceEvent) {
     match event {
         DeviceEvent::WifiChanged(wifi) => {
@@ -170,6 +176,10 @@ fn device_event(app: &AppHandle, event: DeviceEvent) {
         }
         DeviceEvent::Visible(visible) => window::visible(app, visible),
         DeviceEvent::CancelJob(id) => app.shell().engine.cancel_job(&id),
+        DeviceEvent::Closed => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { app.shell().engine.end_jobs(system::not_ours, CLOSING_TIME).await });
+        }
     }
 }
 
@@ -190,10 +200,7 @@ pub fn run() {
         .setup(|app| start(app.handle()))
         .build(tauri::generate_context!())
         .expect("the window could not be opened")
-        .run(|_app, _event| {
-            #[cfg(mobile)]
-            system::on_run_event(_app, _event);
-        });
+        .run(system::on_run_event);
 }
 
 /// `SWIFTPRINT_LOG=debug`. Never holds document contents or passwords; see docs/ARCHITECTURE.md.

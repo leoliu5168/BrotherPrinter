@@ -70,7 +70,7 @@ fn progress_words(job: &JobUpdate) -> String {
         JobPhase::Waking => "正在喚醒印表機",
         JobPhase::Connecting => "正在連線",
         JobPhase::Rendering => "正在準備頁面",
-        JobPhase::Sending => "正在傳送到印表機",
+        JobPhase::Sending => "正在列印",
         JobPhase::Scanning => "正在掃描",
         _ => "正在整理影像",
     }
@@ -239,7 +239,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((notice.id.as_str(), notice.title.as_str()), ("job-2", "正在列印 報告.docx"));
-        assert_eq!(notice.text, "正在傳送到印表機，第 2 頁，共 5 頁，後面還有 1 件");
+        assert_eq!(notice.text, "正在列印，第 2 頁，共 5 頁，後面還有 1 件");
         assert_eq!(notice.progress, Some(35));
 
         let waiting = running(all(&[job("job-1", JobKind::Copy, JobPhase::Queued)]).values()).unwrap();
@@ -251,7 +251,7 @@ mod tests {
     fn tells_android_about_its_jobs() {
         let mut sending = job("1", JobKind::Print, JobPhase::Sending);
         sending.progress = Some(0.5);
-        assert_eq!(news(&sending, None), News { state: "running", progress: Some(0.5), text: "正在傳送到印表機".into() });
+        assert_eq!(news(&sending, None), News { state: "running", progress: Some(0.5), text: "正在列印".into() });
         let blocked = news(&sending, Some(ErrorCode::NoPaper));
         assert_eq!(blocked.state, "blocked");
         assert!(blocked.text.starts_with("沒有紙了。"));

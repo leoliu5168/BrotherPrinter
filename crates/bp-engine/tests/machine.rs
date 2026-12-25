@@ -221,6 +221,8 @@ async fn copying() {
         quality: PrintQuality::Normal,
         darkness: 0,
         zoom_percent: 100,
+        card: None,
+        upside_down: [false; 2],
         side: CopySide::Single,
         turned: false,
     };
@@ -230,10 +232,181 @@ async fn copying() {
     assert!(phases.contains(&JobPhase::Scanning) && phases.contains(&JobPhase::Sending), "{phases:?}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     let jobs = printed(&app.sim);
-    assert!(jobs[0].windows(5).any(|w| w == b"\x1b&l3X"));
+    // Three pages, not one that the machine repeats: that could not be stopped.
+    assert_eq!(jobs[0].windows(6).filter(|w| *w == b"1030M\x0c").count(), 3);
     // The scan is not kept.
     let left = std::fs::read_dir(app.dir.join("cache/scans")).unwrap().count();
     assert_eq!(left, 0);
+}
+
+/// The machine takes in dozens of pages at once. What is in there cannot be taken back, so there must
+/// never be more than a few, and a job is done when its paper is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_print_stays_a_few_pages_ahead_of_the_paper() {
+    let options = Options { page_time: Duration::from_millis(150), ..Options::default() };
+    let mut app = app("ahead", options).await;
+    let print = PrintRequest { options: PrintOptions { copies: 12, ..print_options() }, ..app.print_request() };
+    let pages = 12 * app.engine.document_info(&print.path, None).await.unwrap().pages;
+    let id = app.engine.start_print(print.clone()).unwrap();
+    let (last, _) = app.finish(&id).await;
+    assert_eq!(last.phase, JobPhase::Done, "{:?}", last.error);
+    assert_eq!(app.sim.printed(), pages, "done before the paper was there");
+    assert!(app.sim.most_held() <= 3, "{} pages waited in the machine", app.sim.most_held());
+
+    // Closing the app in the middle: a few sheets more, then silence, and nothing half sent.
+    let before = app.sim.printed();
+    app.engine.start_print(print).unwrap();
+    while app.sim.printed() < before + 2 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let at = app.sim.printed();
+    assert_eq!(app.engine.running_jobs().len(), 1);
+    app.engine.end_jobs(|_| false, Duration::from_secs(4)).await;
+    assert!(!app.engine.is_busy());
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let more = app.sim.printed() - at;
+    assert!(more <= 4, "{more} pages came out after the app was closed");
+    assert!(printed(&app.sim).pop().unwrap().ends_with(b"\x1b%-12345X\n"));
+}
+
+/// Nobody promises that the counter moves. It costs some time once, and then never again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_counter_that_stands_still_stops_nothing() {
+    let app = app("deaf", Options { counts: false, ..Options::default() }).await;
+    let print = PrintRequest { options: PrintOptions { copies: 8, ..print_options() }, ..app.print_request() };
+    for quick in [false, true] {
+        let started = std::time::Instant::now();
+        let id = app.engine.start_print(print.clone()).unwrap();
+        loop {
+            if !app.engine.running_jobs().iter().any(|j| j.id == id) {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "still waiting");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!quick || started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    }
+    assert_eq!(printed(&app.sim).len(), 2);
+}
+
+/// The first answer comes before the page of the app listens. When it does, it must not have to wait for
+/// the next one, which is up to 45 seconds away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_opens_late_hears_the_state_at_once() {
+    let mut app = app("late", Options::default()).await;
+    let ready = |e| matches!(e, Event::Status(s) if s.state == DeviceState::Ready).then_some(());
+    app.engine.set_visible(true);
+    app.engine.refresh_status();
+    app.next(Duration::from_secs(10), ready).await;
+    app.sim.set(|o| o.snmp_delay = Duration::from_secs(2));
+    app.engine.repeat_status();
+    app.next(Duration::from_millis(500), ready).await;
+}
+
+/// An identity card: both sides on one page without putting any paper back, or exactly behind each
+/// other, or only one side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copying_a_card() {
+    let mut app = app("card", Options::default()).await;
+    let step = |card, side, turned| CopyRequest {
+        copies: 1,
+        paper: PaperSize::A4,
+        quality: PrintQuality::Normal,
+        darkness: 0,
+        zoom_percent: 100,
+        card: Some(card),
+        upside_down: [false; 2],
+        side,
+        turned,
+    };
+    for (request, glass, jobs) in [
+        (step(CardCopy::OnePage, CopySide::Front, false), 0, 0),
+        (step(CardCopy::OnePage, CopySide::Back, false), 1, 0),
+        (step(CardCopy::OnePage, CopySide::Print, false), 2, 1),
+        (step(CardCopy::BothSides, CopySide::Front, false), 0, 1),
+        (step(CardCopy::BothSides, CopySide::Back, false), 1, 1),
+        (step(CardCopy::BothSides, CopySide::Print, true), 2, 2),
+        (step(CardCopy::BothSides, CopySide::Finish, false), 1, 3),
+        (step(CardCopy::OneSide, CopySide::Single, false), 0, 4),
+    ] {
+        app.sim.set(|o| o.glass = glass);
+        let id = app.engine.start_copy(request.clone()).unwrap();
+        let (last, _) = app.finish(&id).await;
+        assert_eq!(last.phase, JobPhase::Done, "{request:?} {:?}", last.error);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(printed(&app.sim).len(), jobs, "{request:?}");
+        // Both can be looked at before anything is printed.
+        if request.side == CopySide::Back {
+            let [front, back] = [CopySide::Front, CopySide::Back].map(|s| app.engine.card_preview(s));
+            assert_ne!(front.await.unwrap(), back.await.unwrap());
+        }
+    }
+    // Only the corner of the glass is scanned, and nothing is kept.
+    assert!(app.sim.scan_commands().iter().filter(|c| c.starts_with('X')).all(|c| c.contains("R=600,600")));
+    assert_eq!(std::fs::read_dir(app.dir.join("cache/scans")).unwrap().count(), 0);
+    // The front that was kept is what finishes, not what lies on the glass by then.
+    let jobs = printed(&app.sim);
+    assert!(jobs[2] == jobs[3], "the front of both sides differs from the front alone");
+}
+
+/// What comes out of a copy is the page on the glass, whatever was printed or stopped before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_is_never_an_earlier_print() {
+    let mut app = app("not-old", Options { scan_time: Duration::from_millis(50), ..Options::default() }).await;
+    let copy = CopyRequest {
+        copies: 1,
+        paper: PaperSize::A4,
+        quality: PrintQuality::Normal,
+        darkness: 0,
+        zoom_percent: 100,
+        card: None,
+        upside_down: [false; 2],
+        side: CopySide::Single,
+        turned: false,
+    };
+    async fn put_out(app: &mut App, request: CopyRequest) -> Vec<u8> {
+        let id = app.engine.start_copy(request).unwrap();
+        let last = app.finish(&id).await.0;
+        assert_eq!(last.phase, JobPhase::Done, "{:?}", last.error);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        printed(&app.sim).pop().unwrap_or_default()
+    }
+    // How a copy of each of three originals looks.
+    let mut looks = Vec::new();
+    for glass in 0..3 {
+        app.sim.set(|o| o.glass = glass);
+        looks.push(put_out(&mut app, copy.clone()).await);
+    }
+    assert!(looks[0] != looks[1] && looks[1] != looks[2] && looks[0] != looks[2]);
+
+    // Print something, change to copying, put something new on the glass: that comes out.
+    for (glass, stop) in [(1, false), (2, true), (0, true), (2, false)] {
+        let id = app.engine.start_print(app.print_request()).unwrap();
+        if stop {
+            app.engine.cancel_job(&id);
+        }
+        let expected = if stop { JobPhase::Cancelled } else { JobPhase::Done };
+        assert_eq!(app.finish(&id).await.0.phase, expected);
+        app.sim.set(|o| o.glass = glass);
+        let got = put_out(&mut app, copy.clone()).await;
+        assert!(got == looks[usize::from(glass)], "original {glass} after a print (stopped: {stop}) came out as something else");
+    }
+
+    // The same without waiting for the print to end: the copy takes over.
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    app.engine.cancel_job(&id);
+    app.sim.set(|o| o.glass = 1);
+    assert!(put_out(&mut app, copy.clone()).await == looks[1]);
+
+    // Both sides: an abandoned front of before is not used, the new one is.
+    let side = |side, turned| CopyRequest { side, turned, ..copy.clone() };
+    app.sim.set(|o| o.glass = 0);
+    put_out(&mut app, side(CopySide::Front, false)).await;
+    app.sim.set(|o| o.glass = 2);
+    put_out(&mut app, side(CopySide::Front, false)).await;
+    app.sim.set(|o| o.glass = 1);
+    assert!(put_out(&mut app, side(CopySide::Back, false)).await == looks[1]);
+    assert!(put_out(&mut app, side(CopySide::Finish, false)).await == looks[2]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -245,6 +418,8 @@ async fn copying_both_sides_in_three_steps() {
         quality: PrintQuality::Normal,
         darkness: 0,
         zoom_percent: 100,
+        card: None,
+        upside_down: [false; 2],
         side,
         turned,
     };
@@ -282,6 +457,12 @@ async fn a_printer_that_takes_no_connection_is_busy_not_off() {
     (app.engine, app.events) = Engine::new(config);
     app.engine.set_visible(false);
     app.engine.select_printer(app.engine.settings().printer.unwrap()).unwrap();
+    let id = app.engine.start_print(app.print_request()).unwrap();
+    assert_eq!(app.finish(&id).await.0.error.unwrap().code, ErrorCode::Busy);
+    // The same when it is known to be on, and is therefore not woken up first.
+    app.engine.set_visible(true);
+    app.engine.refresh_status();
+    app.next(Duration::from_secs(10), |e| matches!(e, Event::Status(s) if s.state == DeviceState::Ready).then_some(())).await;
     let id = app.engine.start_print(app.print_request()).unwrap();
     assert_eq!(app.finish(&id).await.0.error.unwrap().code, ErrorCode::Busy);
 }

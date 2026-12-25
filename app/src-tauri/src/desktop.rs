@@ -3,7 +3,7 @@ use crate::{files, window, ShellExt};
 use bp_engine::{Engine, EngineConfig, Event};
 use bp_types::*;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Builder, Manager, Wry};
+use tauri::{AppHandle, Builder, Manager, RunEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{mpsc::UnboundedReceiver, oneshot};
@@ -15,6 +15,27 @@ const OFFICE: [&str; 6] = ["docx", "doc", "pptx", "ppt", "xlsx", "xls"];
 /// It takes the runtime it is created in for its own tasks.
 pub fn engine(config: EngineConfig) -> (Engine, UnboundedReceiver<Event>) {
     tauri::async_runtime::block_on(async { Engine::new(config) })
+}
+
+/// Every job here is the app's own.
+pub fn not_ours(_id: &str) -> bool {
+    false
+}
+
+/// Closing in the middle of a page would leave the printer waiting for the rest of it, and it would
+/// take the next job for that. The window is gone at once; the process follows when the printer
+/// knows that this was all.
+pub fn on_run_event(app: &AppHandle, event: RunEvent) {
+    if let RunEvent::ExitRequested { code: None, api, .. } = event {
+        if app.shell().engine.is_busy() {
+            api.prevent_exit();
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                app.shell().engine.end_jobs(not_ours, crate::CLOSING_TIME).await;
+                app.exit(0);
+            });
+        }
+    }
 }
 
 pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {

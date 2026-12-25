@@ -62,7 +62,7 @@
     sending = true;
     const jobs: string[] = [];
     for (const { path, title, pages, copies, turned } of parts) {
-      const options = { ...$state.snapshot(app.options), pages, copies, turned: !!turned };
+      const options = { ...$state.snapshot(app.batch?.options ?? app.options), pages, copies, turned: !!turned };
       const id = await app.run(app.api.startPrint({ path, title, options }));
       if (!id) break;
       jobs.push(id);
@@ -74,6 +74,8 @@
   }
   function start(wanted: Part[]) {
     if (sending) return;
+    app.takeOver('print');
+    app.batch = null;
     if (app.sides !== 'one' && wanted.some((w) => w.pages.length > 1)) {
       app.startBatch(bothSides(wanted, app.sides));
       void nextPortion();
@@ -89,6 +91,13 @@
     if (!portion || sending) return;
     const jobs = await send($state.snapshot(portion.parts));
     if (jobs) app.batchSent(jobs);
+  }
+  /** Clearing while something still prints: that could mean either. */
+  let clearing = $state(false);
+  function clear(stop: boolean) {
+    clearing = false;
+    if (stop) app.stopPrinting();
+    app.clearDocs();
   }
   let password = $state('');
   let reveal = $state(false);
@@ -118,6 +127,8 @@
           { id: 'tone', name: '濃淡', value: o.darkness ? darkness(o.darkness) : '濃淡標準' },
         ]),
   ]);
+  /** Another file is open now: then that one counts, and its own key. */
+  const mine = $derived(app.batchOf(doc));
   const next = $derived(app.batch?.left[0]);
   /** The latest portion did not make it. Of a two-sided one, half is of no use alone. */
   const spoilt = $derived(!!app.batch?.failed);
@@ -165,10 +176,10 @@
 {/snippet}
 
 {#snippet go()}
-  {#if !app.batch && info && (!app.printer || app.status?.state === 'offline')}
+  {#if !mine && info && (!app.printer || app.status?.state === 'offline')}
     <p class="offline small"><Icon name="warn" size={18} />印表機沒連線，仍可另存 PDF</p>
   {/if}
-  {#if app.batch}
+  {#if mine}
     {#if !busy}<div class="portion" role="status">
       {#if spoilt}
         <strong>這一疊沒有印完</strong>
@@ -182,7 +193,7 @@
       {/if}
     </div>{/if}
     <div class="pair">
-      {#if next || spoilt}<button class="btn btn-line btn-big" data-act="stop-batch" onclick={() => (app.batch = null)}>不印了</button>{/if}
+      {#if next || spoilt}<button class="btn btn-line btn-big" data-act="stop-batch" onclick={() => app.stopPrinting()}>不印了</button>{/if}
     {#if spoilt && !busy}
       <button class="btn btn-go btn-big btn-wide btn-start" data-act="redo-portion" disabled={sending} onclick={() => (app.redoBatch(), nextPortion())}><Icon name="print" />重印這一疊</button>
     {:else}
@@ -225,7 +236,7 @@
           </li>
         {/each}
       </ul>
-      <button class="btn btn-line clear" data-act="clear-docs" onclick={() => app.clearDocs()}><Icon name="trash" size={20} />清空</button>
+      <button class="btn btn-line clear" data-act="clear-docs" onclick={() => (app.printing.length ? (clearing = true) : app.clearDocs())}><Icon name="trash" size={20} />清空</button>
     </header>
 
     <section class="view">
@@ -263,7 +274,7 @@
       {/if}
     </section>
 
-    <Dock {chips} {setting} start={go} quiet={!!app.batch} bind:open />
+    <Dock {chips} {setting} start={go} quiet={mine} bind:open />
   </div>
 {/if}
 
@@ -311,7 +322,18 @@
   </Dialog>
 {/if}
 
-{#if app.batch?.ask && next?.reload}
+{#if clearing}
+  <Dialog title="還在列印，要停下來嗎？" onclose={() => (clearing = false)}>
+    <p class="small muted">停止後，已經送進印表機的 1 到 3 頁還是會印出來。</p>
+    <div class="acts">
+      <button class="btn btn-go btn-big" data-act="stop-clear" onclick={() => clear(true)}>停止列印並清空</button>
+      <button class="btn btn-line btn-big" data-act="only-clear" onclick={() => clear(false)}>繼續印，只清空畫面</button>
+      <button class="btn btn-line btn-big" onclick={() => (clearing = false)}>取消</button>
+    </div>
+  </Dialog>
+{/if}
+
+{#if mine && app.batch?.ask && next?.reload}
   <Dialog title="把紙放回去，印另一面" onclose={later}>
     <PutBack />
     <div class="acts">

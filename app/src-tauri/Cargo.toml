@@ -1,6 +1,6 @@
 [package]
 name = "swiftprint"
-version = "0.1.8"
+version = "0.1.12"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Print, copy and scan with a Brother DCP-1610W"

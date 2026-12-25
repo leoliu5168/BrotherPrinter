@@ -25,7 +25,10 @@ pub async fn serve(socket: UdpSocket, shared: Arc<Shared>) {
         if o.snmp_off || (o.snmp_drop_every > 0 && count.is_multiple_of(o.snmp_drop_every)) {
             continue;
         }
-        let Some(reply) = answer(&buf[..n], &o, shared.started.elapsed().as_millis() as u32 / 10) else { continue };
+        let pages = 1534 + if o.counts { shared.printed.load(Ordering::Relaxed) } else { 0 };
+        let busy = shared.held.load(Ordering::Relaxed) > 0;
+        let ticks = shared.started.elapsed().as_millis() as u32 / 10;
+        let Some(reply) = answer(&buf[..n], &o, ticks, pages, busy) else { continue };
         let mut delay = o.snmp_delay;
         if o.condition == Condition::DeepSleep {
             delay += std::time::Duration::from_millis(150);
@@ -38,8 +41,9 @@ pub async fn serve(socket: UdpSocket, shared: Arc<Shared>) {
     }
 }
 
-fn mib(o: &Options, ticks: u32) -> BTreeMap<Oid, Val> {
+fn mib(o: &Options, ticks: u32, count: u32, busy: bool) -> BTreeMap<Oid, Val> {
     let (text, status, errors): (&str, i64, [u8; 2]) = match o.condition {
+        Condition::Ready if busy => ("Printing", 4, [0, 0]),
         Condition::Ready => ("Ready", 3, [0, 0]),
         Condition::DeepSleep => ("Deep Sleep", 1, [0, 0]),
         Condition::Printing => ("Printing", 4, [0, 0]),
@@ -53,13 +57,13 @@ fn mib(o: &Options, ticks: u32) -> BTreeMap<Oid, Val> {
         e.extend(v.to_be_bytes());
         e
     };
-    let mut care = vec![entry(0x11, 1534), entry(0x31, 1), entry(0x63, 1)];
+    let mut care = vec![entry(0x11, count), entry(0x31, 1), entry(0x63, 1)];
     if o.reports_percent {
         care.extend([entry(0x41, 8700), entry(0x6f, if o.condition == Condition::LowToner { 900 } else { 6200 })]);
     }
     let mut care = care.concat();
     care.push(0xFF);
-    let mut counters = [entry(0x00, 1534), entry(0x01, 1534)].concat();
+    let mut counters = [entry(0x00, count), entry(0x01, count)].concat();
     counters.push(0xFF);
     let s = |v: &str| Val::Str(v.as_bytes().to_vec());
     [
@@ -70,7 +74,7 @@ fn mib(o: &Options, ticks: u32) -> BTreeMap<Oid, Val> {
         ("1.3.6.1.2.1.25.3.2.1.5.1", Val::Int(2)),
         ("1.3.6.1.2.1.25.3.5.1.1.1", Val::Int(status)),
         ("1.3.6.1.2.1.25.3.5.1.2.1", Val::Str(errors.to_vec())),
-        ("1.3.6.1.2.1.43.10.2.1.4.1.1", Val::Counter(1534)),
+        ("1.3.6.1.2.1.43.10.2.1.4.1.1", Val::Counter(count)),
         ("1.3.6.1.2.1.43.11.1.1.8.1.1", Val::Int(-2)),
         ("1.3.6.1.2.1.43.11.1.1.9.1.1", Val::Int(-3)),
         ("1.3.6.1.2.1.43.16.5.1.2.1.1", s(text)),
@@ -151,7 +155,7 @@ fn write_int(tag: u8, v: i64) -> Vec<u8> {
     put(tag, &bytes[skip..])
 }
 
-fn answer(packet: &[u8], o: &Options, ticks: u32) -> Option<Vec<u8>> {
+fn answer(packet: &[u8], o: &Options, ticks: u32, count: u32, busy: bool) -> Option<Vec<u8>> {
     let (0x30, body, _) = element(packet)? else { return None };
     let (0x02, version, body) = element(body)? else { return None };
     let (0x04, b"public", body) = element(body)? else { return None };
@@ -165,7 +169,7 @@ fn answer(packet: &[u8], o: &Options, ticks: u32) -> Option<Vec<u8>> {
     let (_, _, pdu) = element(pdu)?;
     let (0x30, mut binds, _) = element(pdu)? else { return None };
 
-    let mib = mib(o, ticks);
+    let mib = mib(o, ticks, count, busy);
     let (mut out, mut echo, mut missing, mut index) = (Vec::new(), Vec::new(), 0, 0);
     while !binds.is_empty() {
         let (_, bind, rest) = element(binds)?;

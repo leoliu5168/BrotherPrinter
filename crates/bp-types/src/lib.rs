@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::path::PathBuf;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 pub use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------- printer ---
@@ -328,11 +328,30 @@ pub struct CopyRequest {
     pub darkness: i8,
     /// 25..=400
     pub zoom_percent: u16,
+    /// An identity card or the like instead of a sheet of paper.
+    #[serde(default)]
+    pub card: Option<CardCopy>,
+    /// Front and back of the card, as they lay on the glass: which of them has to be turned round.
+    #[serde(default)]
+    pub upside_down: [bool; 2],
     #[serde(default)]
     pub side: CopySide,
     /// As in [`PrintOptions`], for the back.
     #[serde(default)]
     pub turned: bool,
+}
+
+/// Where the two sides of a card go, always in their own size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CardCopy {
+    /// One above the other on the same side of the paper, as the machine's own key does it.
+    /// [`CopySide::Print`] prints both and nothing is left to finish.
+    OnePage,
+    /// Exactly behind each other on both sides of the paper.
+    BothSides,
+    /// Only the side that lies on the glass.
+    OneSide,
 }
 
 /// Copying both sides takes three steps, between which the user turns the original and then puts
@@ -344,8 +363,11 @@ pub enum CopySide {
     Single,
     /// Scan the front and keep it.
     Front,
-    /// Scan the back and print it.
+    /// Scan the back and print it. The back of a card is only kept, so that the user can look at both
+    /// sides first.
     Back,
+    /// Print a card whose sides are kept: both, or the back when the front follows on the other side.
+    Print,
     /// Print the front that was kept.
     Finish,
 }
@@ -412,12 +434,18 @@ pub struct Progress {
 pub struct JobCtx {
     pub cancel: CancellationToken,
     pub progress: mpsc::UnboundedSender<Progress>,
+    /// Sides of paper this job has put out so far, as the machine counts them; `None` when it
+    /// cannot be told. A print stays only a few pages ahead of it.
+    pub paper: Option<watch::Receiver<Option<u32>>>,
 }
 
 impl JobCtx {
     pub fn new() -> (Self, mpsc::UnboundedReceiver<Progress>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self { cancel: CancellationToken::new(), progress: tx }, rx)
+        (Self { cancel: CancellationToken::new(), progress: tx, paper: None }, rx)
+    }
+    pub fn with_paper(&self, paper: watch::Receiver<Option<u32>>) -> Self {
+        Self { paper: Some(paper), ..self.clone() }
     }
     pub fn report(&self, phase: JobPhase, progress: Option<f32>, page: Option<u32>, pages: Option<u32>) {
         let _ = self.progress.send(Progress { phase, progress, page, pages });

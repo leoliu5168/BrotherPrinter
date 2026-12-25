@@ -113,7 +113,7 @@ async function free(a, name) {
       if (el.matches('.num') && /^\d+$/.test(text) && el.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(el).fontSize)) out.push(`number in two lines: ${text}`);
     }
     // The page in view lies whole between what is above and below it.
-    const track = document.querySelector('.track');
+    const track = document.querySelector('.pages .track');
     if (track && root === document) {
       const t = track.getBoundingClientRect();
       const p = [...track.querySelectorAll('.paper')].map((e) => e.getBoundingClientRect()).find((r) => r.left >= t.left - 1 && r.right <= t.right + 1);
@@ -180,6 +180,33 @@ async function many(size, letters) {
     await page.waitForTimeout(300);
   };
 
+  const h = await say('scenario=ready');
+  await h.page.waitForSelector('.act.print');
+  await h.page.waitForTimeout(500);
+  await free(h, `${tag}-home`);
+  if (letters === 'normal') {
+    const broken = await h.page.evaluate(() => [...document.querySelectorAll('.act .what')].filter((e) => e.getClientRects().length > 1 || e.offsetHeight > 1.9 * parseFloat(getComputedStyle(e).fontSize)).map((e) => e.textContent));
+    const over = await h.page.evaluate(() => {
+      const [m, t, head] = ['.machine', 'h1', 'header'].map((q) => document.querySelector(`.home ${q}`)?.getBoundingClientRect());
+      return !!m?.height && (m.bottom > t.top + 1 || m.top < head.bottom - 1);
+    });
+    if (over) problems.push(`${tag}: the picture lies on the words`);
+    if (broken.length) problems.push(`${tag}: in two lines on the home screen: ${broken}`);
+  }
+  {
+    const wide = await h.page.evaluate(() => {
+      const [keys, facts] = ['.actions', '.facts'].map((q) => document.querySelector(q).getBoundingClientRect());
+      return keys.top < facts.bottom && keys.bottom > facts.top && keys.right > facts.left;
+    });
+    const off = await h.page.evaluate(() => {
+      const [key, word] = ['.act.print', '.act.print strong'].map((q) => document.querySelector(q).getBoundingClientRect());
+      return Math.abs(key.top + key.bottom - word.top - word.bottom) / 2;
+    });
+    if (off > 2) problems.push(`${tag}: the word for printing is ${off} px off the middle`);
+    if (wide) problems.push(`${tag}: the keys lie on the cards beside them`);
+  }
+  await h.page.close();
+
   const p = await say('scenario=ready&pages=2000&pick=手冊.pdf');
   await nav(p.page, 'print');
   await p.page.click('[data-act=pick]');
@@ -224,6 +251,132 @@ async function many(size, letters) {
   await d.page.click('dialog [data-act=other-side]');
   await d.page.waitForSelector('[data-act=start-print] >> visible=true');
   await d.page.close();
+
+  // An identity card: two scans, one page, and never a word about putting paper back.
+  const i = await say('scenario=ready');
+  await nav(i.page, 'copy');
+  await i.page.click('[data-act=copy-card]');
+  await i.page.waitForTimeout(600);
+  await free(i, `${tag}-card`);
+  if (narrow(size)) await i.page.click('[data-chip=layout]');
+  await i.page.waitForTimeout(300);
+  await free(i, `${tag}-card-layout`);
+  await shut(i.page);
+  const ikeys = await anchors(i.page);
+  await start(i.page, 'start-copy');
+  await i.page.waitForSelector('dialog [data-act=copy-go]');
+  await i.page.waitForTimeout(400);
+  await free(i, `${tag}-card-turn`);
+  if (!/翻到背面[^]*左右翻/.test(await i.page.innerText('dialog'))) problems.push(`${tag}: does not say how to turn the card`);
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('.pct');
+  await free(i, `${tag}-card-2`);
+  await stays(i, `${tag}-card-2`, ikeys);
+  // Both sides are shown before anything is printed; one that is upside down is put right.
+  await i.page.waitForSelector('dialog [data-act=turn-back]');
+  await i.page.waitForFunction(() => document.querySelectorAll('dialog .card img').length === 2);
+  await i.page.click('dialog [data-act=turn-back]');
+  await i.page.waitForTimeout(400);
+  const cut = await i.page.evaluate(() =>
+    [...document.querySelectorAll('dialog .card')].some((c) => {
+      const [a, b] = [c, c.querySelector('img')].map((e) => e.getBoundingClientRect());
+      return b.left < a.left - 1 || b.top < a.top - 1 || b.right > a.right + 1 || b.bottom > a.bottom + 1 || b.height < 60;
+    }),
+  );
+  if (cut) problems.push(`${tag}: a side of the card is not shown as a whole`);
+  if ((await i.page.locator('dialog .card.turned').count()) !== 1) problems.push(`${tag}: the back is not turned`);
+  await free(i, `${tag}-card-check`);
+  await i.page.click('dialog [data-act=scan-back-again]');
+  await i.page.waitForSelector('dialog >> text=左右翻面');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('dialog [data-act=turn-back]');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('[data-act=start-copy] >> visible=true');
+  if (await i.page.isVisible('dialog')) problems.push(`${tag}: asks for paper after a card on one page`);
+  // The other two ways, and back to paper.
+  const pick = async (title) => {
+    if (narrow(size)) await i.page.click('[data-chip=layout]');
+    await i.page.click(`label:has-text("${title}") >> visible=true`);
+    await shut(i.page);
+  };
+  await pick('只印一面');
+  await start(i.page, 'start-copy');
+  await i.page.waitForSelector('.pct');
+  if (await i.page.isVisible('[data-act=copy-step]')) problems.push(`${tag}: one side of a card has steps`);
+  await i.page.click('.strip .act');
+  await pick('正反兩面');
+  await start(i.page, 'start-copy');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('dialog [data-act=turn-back]');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('dialog >> text=不要翻面');
+  await i.page.click('dialog [data-act=copy-go]');
+  await i.page.waitForSelector('[data-act=start-copy] >> visible=true');
+  await i.page.click('[data-act=copy-paper]');
+  await i.page.waitForSelector('text=把原稿放上玻璃');
+  await i.page.close();
+
+  // What was stopped does not come out in place of the copy.
+  const o = await open(size, 'speed=2&scenario=ready&pages=6&pick=舊檔.pdf', letters);
+  const old = () => o.page.evaluate(() => /列印/.test(document.querySelector('.strip:not(.cancelled)')?.innerText ?? ''));
+  await nav(o.page, 'print');
+  await o.page.click('[data-act=pick]');
+  await o.page.waitForSelector('[data-act=organize]');
+  await both(o.page);
+  await shut(o.page);
+  await start(o.page, 'start-print');
+  await o.page.waitForSelector('.pct');
+  await start(o.page, 'stop-batch');
+  await o.page.waitForFunction(() => !document.querySelector('.strip:not(.cancelled)'));
+  await nav(o.page, 'copy');
+  await start(o.page, 'start-copy');
+  await o.page.waitForSelector('.strip:not(.cancelled)');
+  if ((await old()) || (await o.page.isVisible('dialog'))) problems.push(`${tag}: a stopped print is still there when copying`);
+  await o.page.click('.strip .act');
+  await o.page.waitForTimeout(300);
+  // The screen with the key that is pressed decides, back and forth, and nothing old goes on.
+  const now = (word) =>
+    o.page.waitForFunction((word) => {
+      const card = document.querySelector('.strip:not(.cancelled, .done)');
+      return card && new RegExp(`^\\s*(\\d+\\s*%\\s*)?${word}`).test(card.innerText) && !/後面還有/.test(card.innerText);
+    }, word);
+  const press = async (mode, word) => {
+    await nav(o.page, mode);
+    await start(o.page, `start-${mode}`);
+    await now(word);
+  };
+  await o.page.evaluate(() => 0);
+  await nav(o.page, 'print');
+  await start(o.page, 'start-print');
+  await now('列印');
+  await nav(o.page, 'scan');
+  await now('列印'); // looking around stops nothing
+  await press('scan', '掃描');
+  await press('copy', '影印');
+  await o.page.waitForTimeout(300);
+  await free(o, `${tag}-took-over`);
+  await press('print', '列印');
+  await press('copy', '影印');
+  await press('scan', '掃描');
+  // Another file: the unfinished other side of the first one is no longer offered.
+  await o.page.click('.strip .act');
+  await nav(o.page, 'print');
+  await start(o.page, 'start-print');
+  await o.page.waitForSelector('dialog [data-act=other-side]', { timeout: 20_000 });
+  await o.page.click('dialog >> text=等一下');
+  await o.page.evaluate(() => dispatchEvent(new CustomEvent('mock-open', { detail: ['新檔.pdf'] })));
+  await o.page.waitForSelector('text=新檔.pdf');
+  await o.page.waitForSelector('[data-act=start-print]:not([disabled]) >> visible=true');
+  if (await o.page.isVisible('[data-act=next-portion]')) problems.push(`${tag}: a new file still offers the other side of the old one`);
+  await o.page.close();
+
+  // What is left from before the app was opened again is seen, and gives way.
+  const l = await say('scenario=ready&left=1');
+  await l.page.waitForSelector('text=上次的檔案.pdf');
+  await nav(l.page, 'copy');
+  await start(l.page, 'start-copy');
+  await l.page.waitForFunction(() => /影印/.test(document.querySelector('.strip:not(.cancelled)')?.innerText ?? ''));
+  await l.page.close();
 
   const f = await say('scenario=offline&pages=300&pick=手冊.pdf');
   await nav(f.page, 'print');
@@ -504,7 +657,11 @@ async function tour(size, theme) {
     await c.page.waitForSelector('.strip:not(.done)');
     if (await c.page.isVisible('dialog')) problems.push(`${size}: a long print asks before it starts`);
     await look(c, `${tag}-print-much`);
+    // It still prints: clearing asks, and stopping really stops.
     await c.page.click('[data-act=clear-docs]');
+    await look(c, `${tag}-print-clear`);
+    await c.page.click('[data-act=stop-clear]');
+    await c.page.waitForSelector('.strip.cancelled');
     await c.page.waitForSelector('[data-act=pick]');
     await nav(c.page, 'scan');
     if (size === 'phone') await c.page.click('[data-chip=dpi]');

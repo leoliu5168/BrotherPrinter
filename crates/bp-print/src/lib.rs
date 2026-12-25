@@ -4,6 +4,7 @@ mod fonts;
 mod halftone;
 mod hbp;
 mod job;
+pub use job::ending;
 
 use bp_types::*;
 use document::{strips, Document, Layout, Picture, Placement};
@@ -145,6 +146,11 @@ pub async fn print_document(target: SocketAddr, req: &PrintRequest, password: Op
     job::run(target, open, title, ctx).await
 }
 
+/// Print a page that has been laid out for this paper, in the tones that it has.
+pub async fn print_laid_out(target: SocketAddr, page: GrayPage, title: &str, options: &PrintOptions, ctx: &JobCtx) -> Result<()> {
+    print_placed(target, page, title, options, 1.0, Levels::DOCUMENT, ctx).await
+}
+
 /// Print a scanned page in place: its corner goes to the paper's corner, as on a copier.
 pub async fn print_gray(
     target: SocketAddr,
@@ -154,15 +160,27 @@ pub async fn print_gray(
     zoom_percent: u16,
     ctx: &JobCtx,
 ) -> Result<()> {
+    print_placed(target, page, title, options, f64::from(zoom_percent.clamp(25, 400)) / 100.0, Levels::COPY, ctx).await
+}
+
+async fn print_placed(
+    target: SocketAddr,
+    page: GrayPage,
+    title: &str,
+    options: &PrintOptions,
+    zoom: f64,
+    levels: Levels,
+    ctx: &JobCtx,
+) -> Result<()> {
     let plan = Plan {
         paper: options.paper,
         quality: options.quality,
         copies: options.copies,
         pages: vec![1],
         turned: options.turned,
-        placement: Placement::Corner { zoom: f64::from(zoom_percent.clamp(25, 400)) / 100.0 },
+        placement: Placement::Corner { zoom },
         darkness: options.darkness,
-        levels: Levels::COPY,
+        levels,
     };
     job::run(target, move || Ok((Document::Image(Picture::from_gray(page)?), plan)), title.to_string(), ctx).await
 }

@@ -238,6 +238,11 @@ export function create(): Api {
       return job('copy', '', [['waking', 7000], ['connecting', 500], ...scan, ...print]);
     },
     printScanned: async () => job('print', '', [['connecting', 300], ['sending', 5000, true]]),
+    // ?left=1: a print of the time before the page was opened.
+    runningJobs: async () => {
+      if (query.get('left')) job('print', '上次的檔案.pdf', [['sending', 60000, true]]);
+      return [];
+    },
     cancelJob: async (id) => void cancelled.add(id),
     async pageImage(id, maxPx) {
       await sleep(80);
@@ -248,6 +253,19 @@ export function create(): Api {
         c.translate(c.canvas.width / 2, c.canvas.height / 2);
         c.rotate((p.turns * Math.PI) / 2);
         c.drawImage(flat, -flat.width / 2, -flat.height / 2);
+      }, 'image/jpeg');
+    },
+    async cardPreview(side) {
+      await sleep(120);
+      return picture(860, 550, (c) => {
+        c.fillStyle = '#fff';
+        c.fillRect(0, 0, 860, 550);
+        c.fillStyle = '#8fa39b';
+        c.fillRect(side === 'front' ? 50 : 560, 90, 250, 340);
+        c.fillStyle = '#222';
+        c.font = '64px sans-serif';
+        c.fillText(side === 'front' ? '證件正面' : '證件背面', side === 'front' ? 350 : 60, 150);
+        for (let i = 0; i < 4; i++) c.fillRect(side === 'front' ? 350 : 60, 220 + i * 60, 400 - i * 50, 14);
       }, 'image/jpeg');
     },
     async rotatePage(id) {

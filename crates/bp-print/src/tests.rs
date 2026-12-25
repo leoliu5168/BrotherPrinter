@@ -152,14 +152,14 @@ async fn page_selection_order_and_sorted_copies() {
     }
     assert_eq!(last, 1.0);
 
-    // A single page is repeated by the printer instead of being sent again.
     let (l, at) = listener().await;
     let sink = receive_all(l);
     let opts = PrintOptions { pages: vec![2], copies: 7, ..options() };
     print_document(at, &PrintRequest { path: path.clone(), title: "t".into(), options: opts }, None, &ctx).await.unwrap();
     let job = sink.await.unwrap();
-    assert!(job.windows(5).any(|w| w == b"\x1b&l7X"));
-    assert_eq!(hbp::decode::pages(&job, 604).len(), 1);
+    // Seven pages, each sent: what the printer repeats by itself cannot be stopped.
+    assert!(job.windows(5).any(|w| w == b"\x1b&l1X"));
+    assert_eq!(hbp::decode::pages(&job, 604).len(), 7);
     std::fs::remove_file(path).unwrap();
 }
 

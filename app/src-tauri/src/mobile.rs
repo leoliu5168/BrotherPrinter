@@ -21,6 +21,11 @@ static NEXT_ACTIVITY: Mutex<Option<i32>> = Mutex::new(None);
 
 /// The user can leave the app for good while a job runs. The program then goes on without a
 /// window, and gets a new one when the app is opened again.
+/// Jobs of other apps are Android's to end.
+pub fn not_ours(id: &str) -> bool {
+    crate::android::is_system_job(id)
+}
+
 pub fn on_run_event(app: &AppHandle, event: RunEvent) {
     match event {
         RunEvent::WindowEvent { event: WindowEvent::Destroyed, .. } => page_gone(app),

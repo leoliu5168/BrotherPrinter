@@ -12,6 +12,7 @@ import type {
   SaveFormat,
   Sides,
   CopySide,
+  CardCopy,
   FitMode,
   FixId,
   JobKind,
@@ -132,7 +133,7 @@ export const phaseCopy = {
   waking: '正在喚醒印表機',
   connecting: '正在連線',
   rendering: '正在準備頁面',
-  sending: '正在傳送到印表機',
+  sending: '正在列印',
   scanning: '正在掃描',
   processing: '正在整理影像',
   done: '完成',
@@ -157,8 +158,8 @@ const phaseWaits = {
     [15, '頁面很複雜，還在進行。印表機已經準備好了'],
   ],
   sending: [
-    [9, '印表機會邊收邊印，請先不要關機'],
-    [40, '圖片多的頁面資料量大，傳送會久一點'],
+    [12, '印表機正在印，請先不要關機'],
+    [40, '圖片多的頁面會印得久一點'],
   ],
   scanning: [
     [7, '光棒正在慢慢走過原稿，請不要掀開上蓋'],
@@ -199,7 +200,7 @@ export function stepsOf(job: JobUpdate): { count: number; at: number } {
 /** Second line of the status strip: page facts, or the reason for the wait, or the phase. */
 export function jobLine(job: JobUpdate, seconds: number): string {
   const phase =
-    job.phase === 'done' && job.kind !== 'scan' && job.kind !== 'setup' ? '已全部送到印表機' : phaseCopy[job.phase];
+    job.phase === 'done' && job.kind !== 'scan' && job.kind !== 'setup' ? '印好了' : phaseCopy[job.phase];
   if (job.phase === 'failed' && job.error) return errorCopy[job.error.code].title;
   if (job.phase === 'done' && job.kind === 'scan') return '掃描完成';
   if (job.phase === 'done' && job.kind === 'setup') return '安裝完成';
@@ -434,9 +435,33 @@ export const sidesCopy = {
   short: { title: '短邊翻', hint: '像月曆往上翻，橫式簡報用這個' },
 } satisfies Record<Sides, Said>;
 
-/** Two-sided copying: what each step does, and what the user does before it. */
-export const copyStepCopy = {
-  front: { doing: '掃第一面', before: '', go: '' },
-  back: { doing: '掃第二面並列印', before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面' },
-  finish: { doing: '印另一面', before: '把紙放回去，印另一面', go: '放好了，印另一面' },
-} satisfies Record<Exclude<CopySide, 'single'>, { doing: string; before: string; go: string }>;
+type Step = Exclude<CopySide, 'single'>;
+
+/** Between two steps the user has something to do: what, and the key for "done". */
+export function copyTurn(step: Step, card: CardCopy | null): { before: string; go: string; key: string } {
+  if (step === 'back')
+    return card
+      ? { before: '正面掃好了，把證件翻到背面', go: '翻好了，掃背面', key: '掃背面' }
+      : { before: '第一面掃好了，把原稿翻面', go: '翻好了，掃第二面', key: '掃第二面' };
+  if (step === 'print') return { before: '印之前看一下方向', go: '方向正確，列印', key: '看一下再印' };
+  return { before: '一面印好了，把紙放回去印另一面', go: '放好了，印另一面', key: '印另一面' };
+}
+
+/**
+ * What a step does. Both sides are scanned first. The second step for a sheet of paper scans and then
+ * prints; for a card the user looks at both sides in between, so printing is a step of its own.
+ */
+export function copyDoing(step: Step, scanned: boolean, card: CardCopy | null): { text: string; nth: number } {
+  if (step === 'front') return { text: card ? '掃正面' : '掃第一面', nth: 1 };
+  if (step === 'finish') return { text: '印另一面', nth: 4 };
+  if (step === 'print') return { text: card === 'onePage' ? '正在印證件' : '先印一面', nth: 3 };
+  if (card) return { text: '掃背面', nth: 2 };
+  return scanned ? { text: '兩面都掃好了，先印一面', nth: 3 } : { text: '掃第二面', nth: 2 };
+}
+export const copySteps = (card: CardCopy | null) => (card === 'onePage' ? 3 : 4);
+
+export const cardCopy = {
+  onePage: { title: '同一面', hint: '正反面上下排在同一面，不用放紙，最常用' },
+  bothSides: { title: '正反兩面', hint: '背面正好印在正面後方，中途要放一次紙' },
+  oneSide: { title: '只印一面', hint: '只要一面時用，例如健保卡' },
+} satisfies Record<CardCopy, Said>;

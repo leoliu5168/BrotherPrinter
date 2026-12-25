@@ -39,6 +39,8 @@ pub enum DeviceEvent {
     Visible(bool),
     /// "Cancel" was pressed in the notification of this job.
     CancelJob(String),
+    /// The app was swiped away: that means stop, not "go on in the background".
+    Closed,
 }
 
 /// A job as the phone's notification shows it, in the user's words.

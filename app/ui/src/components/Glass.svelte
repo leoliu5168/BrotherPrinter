@@ -3,13 +3,14 @@
   One composited layer moves; nothing is repainted.
 -->
 <script lang="ts">
-  let { running = false, progress = null, label }: { running?: boolean; progress?: number | null; label: string } = $props();
+  let { running = false, progress = null, card = false, label }: { running?: boolean; progress?: number | null; card?: boolean; label: string } = $props();
 </script>
 
 <div class={['bed', { running, known: progress !== null }]} role="img" aria-label={label}>
   <div class="glass">
     <span class="corner" aria-hidden="true"></span>
-    <div class="sheet" aria-hidden="true">
+    {#if card}<div class="id" aria-hidden="true"><b></b><i></i><i></i><i></i></div>{/if}
+    <div class={['sheet', { gone: card }]} aria-hidden="true">
       <i class="h"></i><i></i><i></i><i class="s"></i><b></b><i></i><i class="s"></i>
     </div>
     <div class="lamp" aria-hidden="true" style:transform={running && progress !== null ? `translateY(${progress * 100}%)` : undefined}><i></i></div>
@@ -46,6 +47,35 @@
     border-radius: 4px 0 0 0;
     z-index: 2;
     animation: nudge 1.8s var(--ease) infinite alternate;
+  }
+  .gone {
+    display: none !important;
+  }
+  /* A card in its real proportion to the glass, a little away from the edges. */
+  .id {
+    position: absolute;
+    left: 22px;
+    top: 22px;
+    width: 46%;
+    aspect-ratio: 85.6 / 54;
+    display: grid;
+    grid-template: repeat(3, 1fr) / 34% 1fr;
+    gap: 8% 9%;
+    padding: 5%;
+    border-radius: 9px;
+    background: #fff;
+    box-shadow: 0 6px 18px rgb(0 0 0 / 22%);
+  }
+  .id b {
+    grid-row: 1 / 4;
+    border-radius: 5px;
+    background: #c4d3cd;
+  }
+  .id i {
+    align-self: center;
+    height: 6px;
+    border-radius: 3px;
+    background: #b9c6c1;
   }
   .sheet {
     position: absolute;
