@@ -6,11 +6,12 @@
 //!
 //! - `fetch`, `inf`, `model`, `package`, `task`: decisions and formats, tested on every system
 //! - `win`: the Win32 side
+// Elsewhere only the tests use these two, and not all of them.
 #[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod fetch;
 #[cfg(any(windows, test))]
 mod inf;
-// Elsewhere only the tests use it, and not all of it.
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod model;
