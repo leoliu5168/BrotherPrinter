@@ -177,6 +177,28 @@ async function tour(size, theme) {
   await Promise.all(jobs);
 }
 
+/** Android's back: home first, then out of the app. */
+async function backButton() {
+  const a = await open('phone', 'scenario=ready&speed=20');
+  const { page } = a;
+  const screen = () => page.evaluate(() => document.querySelector('[aria-current=page]').dataset.nav);
+  const depth = () => page.evaluate(() => (history.state?.away ? 1 : 0));
+  await page.waitForSelector('[data-act=print]');
+  if (await depth()) problems.push('back: an entry exists at home');
+  for (const path of [['print'], ['scan', 'copy', 'check']]) {
+    for (const id of path) await nav(page, id);
+    if ((await depth()) !== 1) problems.push(`back: no entry on ${path}`);
+    await page.evaluate(() => history.back());
+    await page.waitForTimeout(120);
+    if ((await screen()) !== 'home' || (await depth())) problems.push(`back: from ${path} to ${await screen()}`);
+  }
+  await nav(page, 'scan');
+  await nav(page, 'home');
+  await page.waitForTimeout(120);
+  if (await depth()) problems.push('back: entry left behind after going home by hand');
+  await a.close();
+}
+
 /** Click to first visible change, long tasks, and memory after a lot of use. */
 async function measure() {
   const a = await open('pc', 'scenario=ready&speed=20&pick=計畫.pdf');
@@ -228,7 +250,7 @@ async function measure() {
 
 await Promise.all([tour('pc', 'light'), tour('phone', 'light')]);
 await Promise.all([tour('pc', 'dark'), tour('phone', 'dark')]);
-await measure();
+await Promise.all([measure(), backButton()]);
 await browser.close();
 server.close();
 rmSync(dist, { recursive: true });

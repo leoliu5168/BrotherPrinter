@@ -27,6 +27,12 @@
   let failed = $state('');
   ticker();
 
+  const away = $derived(app.started && (app.screen !== 'home' || (app.choosing && !!app.printer)));
+  $effect(() => {
+    if (away && !history.state?.away) history.pushState({ away: true }, '');
+    else if (!away && history.state?.away) history.back();
+  });
+
   $effect(() => {
     const dark = window.matchMedia('(prefers-color-scheme: dark)');
     const apply = () => {
@@ -45,14 +51,12 @@
       () => void app.api.ready().catch(() => {}),
       (e) => (failed = String(e?.message ?? e)),
     );
-    // Android's back button and gesture: from anywhere to the home screen first.
+    // Back leads to the home screen first and leaves the app from there. One history entry stands
+    // for "not at home", so that at home there is none and the system closes the app.
     const back = () => {
       if (app.choosing && app.printer) app.choosing = false;
-      else if (app.screen !== 'home') app.go('home');
-      else return;
-      history.pushState(null, '');
+      if (app.screen !== 'home') app.go('home');
     };
-    history.pushState(null, '');
     window.addEventListener('popstate', back);
     return () => window.removeEventListener('popstate', back);
   });
