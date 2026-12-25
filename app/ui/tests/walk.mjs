@@ -1,6 +1,6 @@
 // Walks every screen in the mock app and fails on errors, overflow and slow feedback.
 // usage: node tests/walk.mjs [screenshot folder] [part]   (Playwright comes from the machine)
-// Parts can run side by side: light, dark, many. `speed` measures, so it wants the machine for
+// Parts can run side by side: light, dark, many (phones), wide (windows). `speed` measures, so it wants the machine for
 // itself. With DIST=folder an app that is already built is used.
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -37,12 +37,15 @@ const problems = [];
 const browser = await chromium.launch();
 const sizes = {
   pc: { width: 1080, height: 720 },
-  // The smallest window that Windows lets the user make, and one in between.
+  // A smaller window, and the smallest one that can be made.
   window: { width: 760, height: 560 },
+  // As narrow as it gets: laid out as on a phone.
+  tiny: { width: 380, height: 560 },
   phone: { width: 390, height: 844 },
   small: { width: 360, height: 640 },
 };
 const mobile = (size) => size === 'phone' || size === 'small';
+const narrow = (size) => sizes[size].width < 720;
 
 async function open(size, query, letters = 'normal') {
   const context = await browser.newContext({ viewport: sizes[size], hasTouch: mobile(size) });
@@ -103,6 +106,12 @@ async function free(a, name) {
       if (hit && !hit.closest('.notice') && !el.contains(hit) && !hit.contains(el)) out.push(`covered: ${label(el)} by ${label(hit)} (${hit.getAttribute('class')})`);
       if (!hit) out.push(`off the screen: ${label(el)}`);
     }
+    for (const el of root.querySelectorAll('label, .num, .btn, .name')) {
+      const text = el.innerText?.trim();
+      if (!text || !el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true })) continue;
+      if (el.matches('label') && el.scrollWidth > el.clientWidth + 1) out.push(`does not fit: ${text}`);
+      if (el.matches('.num') && /^\d+$/.test(text) && el.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(el).fontSize)) out.push(`number in two lines: ${text}`);
+    }
     // The page in view lies whole between what is above and below it.
     const track = document.querySelector('.track');
     if (track && root === document) {
@@ -116,7 +125,7 @@ async function free(a, name) {
       } else if (!p) out.push('no page in view');
       else {
         if (p.top < t.top - 1 || p.bottom > t.bottom + 1) out.push('the page is cut off');
-        if (p.height < 110) out.push(`the page is tiny: ${Math.round(p.height)} px`);
+        if (p.height < (innerHeight < 600 ? 90 : 110)) out.push(`the page is tiny: ${Math.round(p.height)} px`);
       }
     }
     return out;
@@ -167,14 +176,14 @@ async function many(size, letters) {
     await page.waitForSelector('text=長邊翻 >> visible=true');
   };
   const shut = async (page) => {
-    if (mobile(size)) await page.keyboard.press('Escape');
+    if (narrow(size)) await page.keyboard.press('Escape');
     await page.waitForTimeout(300);
   };
 
   const p = await say('scenario=ready&pages=2000&pick=手冊.pdf');
   await nav(p.page, 'print');
   await p.page.click('[data-act=pick]');
-  await p.page.waitForSelector('.paper img');
+  await p.page.waitForSelector('[data-act=organize]');
   await free(p, `${tag}-print`);
   await leaf(p, `${tag}-print`, 14);
   await p.page.click('[data-act=organize]');
@@ -186,7 +195,7 @@ async function many(size, letters) {
   const d = await say('scenario=ready&pages=5&pick=手冊.pdf');
   await nav(d.page, 'print');
   await d.page.click('[data-act=pick]');
-  await d.page.waitForSelector('.paper img');
+  await d.page.waitForSelector('[data-act=organize]');
   await both(d.page);
   await free(d, `${tag}-sides`);
   await shut(d.page);
@@ -235,6 +244,14 @@ async function many(size, letters) {
   await start(s.page, 'start-scan');
   await s.page.waitForSelector('.slide img');
   await free(s, `${tag}-scan`);
+  if (narrow(size)) {
+    for (const chip of ['dpi', 'paper']) {
+      await s.page.click(`[data-chip=${chip}]`);
+      await s.page.waitForTimeout(300);
+      await free(s, `${tag}-scan-${chip}`);
+      await shut(s.page);
+    }
+  }
   await leaf(s, `${tag}-scan`, 3);
   for (let i = 0; i < 3; i++) await s.page.keyboard.press('ArrowRight');
   await s.page.waitForFunction(() => document.querySelector('[data-act=organize] .num')?.textContent.startsWith('200 '));
@@ -586,10 +603,13 @@ async function measure() {
   await a.close();
 }
 
+const all = (list) =>
+  Promise.all(list.map((m) => many(...m).catch((e) => problems.push(`${m}: ${e.message.split('\n').slice(0, 4).join(' ')} ${e.stack.match(/walk\.mjs:\d+/g)}`))));
 const parts = {
   light: () => Promise.all([tour('pc', 'light'), tour('phone', 'light')]),
   dark: () => Promise.all([tour('pc', 'dark'), tour('phone', 'dark')]),
-  many: () => Promise.all([['phone', 'normal'], ['phone', 'huge'], ['small', 'normal'], ['small', 'large'], ['small', 'huge'], ['pc', 'normal'], ['pc', 'huge'], ['window', 'normal']].map((m) => many(...m).catch((e) => problems.push(`${m}: ${e.message.split('\n').slice(0, 4).join(' ')} ${e.stack.match(/walk\.mjs:\d+/g)}`)))),
+  many: () => all([['phone', 'normal'], ['phone', 'huge'], ['small', 'normal'], ['small', 'large'], ['small', 'huge']]),
+  wide: () => all([['pc', 'normal'], ['pc', 'huge'], ['window', 'normal'], ['window', 'huge'], ['tiny', 'normal']]),
   speed: () => Promise.all([measure(), backButton()]),
 };
 for (const [name, run] of Object.entries(parts)) if (!part || part === name) await run().catch((e) => problems.push(`${name}: ${e.message.split('\n').slice(0, 4).join(' ')} ${e.stack.match(/walk\.mjs:\d+/g)}`));

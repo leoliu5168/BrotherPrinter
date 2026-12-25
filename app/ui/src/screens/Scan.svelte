@@ -268,7 +268,7 @@
   .split {
     height: 100%;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 344px;
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 34vw, 344px);
     background: radial-gradient(closest-side, var(--scan-soft), transparent) 8% 40% / 70% 80% no-repeat var(--ground);
   }
   .stage {
@@ -331,7 +331,9 @@
     outline-offset: 2px;
   }
   .pick b {
-    width: 44px;
+    flex: none;
+    min-width: 44px;
+    white-space: nowrap;
     text-align: center;
     font-size: var(--t-lg);
   }
@@ -399,11 +401,9 @@
   .keep .btn:first-child {
     flex: 1;
   }
-  /* Large letters: words before pictures. */
-  @media (max-width: 719.98px) {
-    :global(:root[data-size='huge']) .of {
-      display: none;
-    }
+  /* Large letters: the count is above the page already. */
+  :global(:root[data-size='huge']) .of {
+    display: none;
   }
   .slim {
     flex: 0 0 56px !important;
@@ -423,6 +423,10 @@
     }
     .pick span {
       display: none;
+    }
+    .pick b {
+      min-width: 0;
+      font-size: min(var(--t-lg), 20px);
     }
     .pick p {
       display: block;

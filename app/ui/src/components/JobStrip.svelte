@@ -243,8 +243,13 @@
     box-shadow: none;
     --shade: var(--paper);
   }
+  @media (min-width: 720px) and (max-height: 700px) {
+    :global(:root[data-size='huge']) .failed.inside .line {
+      display: none;
+    }
+  }
   /* The smallest screens with the largest letters: what happened and what to do, no more. */
-  @media (max-width: 719.98px) and (max-height: 700px) {
+  @media (max-height: 700px) {
     :global(:root[data-size='huge']) .inside .more {
       display: none;
     }

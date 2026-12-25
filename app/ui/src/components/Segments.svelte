@@ -11,7 +11,7 @@
 
 <fieldset>
   <legend>{label}</legend>
-  <div class="row" style:--n={options.length}>
+  <div class={['row', { full: options.length > 4 }]} style:--n={options.length}>
     <span class="thumb" aria-hidden="true" style:transform="translateX({at * 100}%)"></span>
     {#each options as o (o.value)}
       <label class={{ on: o.value === value }}>
@@ -55,13 +55,17 @@
     display: grid;
     place-items: center;
     min-height: calc(var(--tap) - 6px);
-    padding: 0 6px;
+    padding: 0 2px;
     border-radius: 8px;
     text-align: center;
     line-height: 1.25;
     cursor: pointer;
     white-space: nowrap;
     transition: color var(--mid) linear;
+  }
+  /* Five or more next to each other. */
+  .full label {
+    font-size: min(var(--t-md), 17px);
   }
   label.on {
     color: var(--go-ink);

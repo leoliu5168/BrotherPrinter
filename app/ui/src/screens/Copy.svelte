@@ -131,6 +131,9 @@
       display: none;
     }
   }
+  :global(:root[data-size='huge']) .pair .btn-start :global(svg) {
+    display: none;
+  }
   /* As high as the card of the running job that it takes turns with. */
   .portion {
     align-content: center;
@@ -164,7 +167,7 @@
   .split {
     height: 100%;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 344px;
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 34vw, 344px);
     background: radial-gradient(closest-side, var(--copy-soft), transparent) 8% 40% / 70% 80% no-repeat var(--ground);
   }
   .stage {

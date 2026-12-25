@@ -345,7 +345,7 @@
   .work {
     height: 100%;
     display: grid;
-    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 344px;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) clamp(320px, 34vw, 344px);
     background: radial-gradient(closest-side, var(--print-soft), transparent) 8% 45% / 70% 80% no-repeat var(--ground);
   }
   .work > :global(.panel) {
@@ -480,6 +480,19 @@
     flex: none;
     margin-left: auto;
     padding: 0 var(--s3);
+  }
+  /* A small window: the name of the file matters more than the words on two keys. */
+  @media (min-width: 720px) and (max-width: 940px) {
+    .add,
+    .clear {
+      width: var(--tap);
+      padding: 0;
+      gap: 0;
+      font-size: 0;
+    }
+  }
+  :global(:root[data-size='huge']) .pair .btn-start :global(svg) {
+    display: none;
   }
   /* As high as the card of the running job that it takes turns with. */
   .portion {
