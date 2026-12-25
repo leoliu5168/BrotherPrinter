@@ -3,7 +3,7 @@
   import Machine from '../components/Machine.svelte';
   import Picture from '../components/Picture.svelte';
   import Segments from '../components/Segments.svelte';
-  import { dpiCopy, exportCopy, paperCopy, phaseCopy, scanColorCopy, statusCopy, waitCopy } from '../lib/copy';
+  import { dpiCopy, exportCopy, MAX_PNG_DPI, MAX_TEXT_DPI, paperCopy, phaseCopy, scanColorCopy, statusCopy, waitCopy } from '../lib/copy';
   import { activityOf, describe } from '../lib/machine';
   import { app, defaultOptions, isFinal } from '../lib/store.svelte';
   import type { ExportFormat, PaperSize, ScanColor, ScannedPage } from '../lib/types';
@@ -19,6 +19,16 @@
   const seconds = $derived(job ? (app.now - job.since) / 1000 : 0);
   const pages = $derived(app.pages);
   const ids = $derived(pages.map((p) => p.id));
+  const dpis = $derived(dpiCopy.filter((d) => color !== 'blackWhite' || d.dpi <= MAX_TEXT_DPI));
+  const formats = $derived(
+    Object.entries(exportCopy).filter(([value]) => value !== 'png' || pages.every((p) => p.dpi <= MAX_PNG_DPI)),
+  );
+  $effect(() => {
+    if (!dpis.some((d) => d.dpi === dpi)) dpi = MAX_TEXT_DPI;
+  });
+  $effect(() => {
+    if (!formats.some(([value]) => value === format)) format = 'pdf';
+  });
 
   const scan = () => app.run(app.api.startScan({ dpi, color, paper, brightness: 50, contrast: 50, route: 'auto' }));
   const name = () => {
@@ -104,7 +114,13 @@
 
   <aside class="scroll">
     <Segments label="內容" options={Object.entries(scanColorCopy).map(([value, c]) => ({ value: value as ScanColor, ...c }))} bind:value={color} />
-    <Segments label="清晰度" options={dpiCopy.map((d) => ({ value: d.dpi, title: d.title, hint: `${d.hint}（${d.dpi} dpi）` }))} bind:value={dpi} />
+    <div>
+      <label class="cap" for="dpi">解析度</label>
+      <select id="dpi" class="select num" bind:value={dpi}>
+        {#each dpis as d (d.dpi)}<option value={d.dpi}>{d.dpi} dpi　{d.title}</option>{/each}
+      </select>
+      <p class="small muted">{dpis.find((d) => d.dpi === dpi)?.hint}</p>
+    </div>
     <div class="size">
       <label for="scan-paper">原稿大小</label>
       <select id="scan-paper" class="select" bind:value={paper}>
@@ -117,7 +133,7 @@
         <Icon name="scan" />{running ? '掃描中' : pages.length ? '再掃一頁' : '開始掃描'}
       </button>
       {#if pages.length}
-        <Segments label="存成" options={Object.entries(exportCopy).map(([value, title]) => ({ value: value as ExportFormat, title }))} bind:value={format} />
+        <Segments label="存成" options={formats.map(([value, title]) => ({ value: value as ExportFormat, title }))} bind:value={format} />
         <div class="pair">
           <button class="btn btn-go btn-big" data-act="save-scan" disabled={!!working} onclick={save}><Icon name="save" />{working === 'save' ? '存檔中' : `儲存 ${pages.length} 頁`}</button>
           {#if app.android}<button class="btn btn-line btn-big" aria-label="分享" disabled={!!working} onclick={share}><Icon name="share" /></button>{/if}
@@ -209,6 +225,15 @@
     flex-direction: column;
     gap: var(--s5);
     padding: var(--s5) var(--s5) 0;
+  }
+  .cap {
+    display: block;
+    margin-bottom: 6px;
+    font-weight: 600;
+    font-size: var(--t-sm);
+  }
+  .cap ~ p {
+    margin-top: 6px;
   }
   .size {
     display: flex;

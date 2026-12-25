@@ -60,6 +60,15 @@
     sending = false;
     sheet = false;
   }
+  let password = $state('');
+  let reveal = $state(false);
+  function unlock(e: SubmitEvent) {
+    e.preventDefault();
+    if (!doc || !password) return;
+    app.unlock(doc, password);
+    password = '';
+    reveal = false;
+  }
   const busy = $derived(app.shown && !isFinal(app.shown) && app.shown.kind === 'print');
 </script>
 
@@ -133,6 +142,20 @@
           <p class="muted">{convertCopy(seconds)}</p>
           <button class="btn btn-line" onclick={() => app.close(doc)}>取消</button>
         </div>
+      {:else if doc.state === 'locked'}
+        <form class="wait lock" onsubmit={unlock}>
+          <Icon name="lock" size={44} />
+          <h2>這份 PDF 有密碼</h2>
+          <p class={{ muted: !doc.wrongPassword, err: doc.wrongPassword }} role={doc.wrongPassword ? 'alert' : undefined}>
+            {doc.wrongPassword ? '密碼不對，請再試一次。注意大小寫。' : '輸入開啟文件的密碼。密碼只用來打開這份文件，不會儲存。'}
+          </p>
+          <div class="secret">
+            <!-- svelte-ignore a11y_autofocus -->
+            <input class="input" type={reveal ? 'text' : 'password'} aria-label="PDF 密碼" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus bind:value={password} />
+            <button class="btn btn-line" type="button" aria-pressed={reveal} onclick={() => (reveal = !reveal)}>{reveal ? '隱藏' : '顯示'}</button>
+          </div>
+          <button class="btn btn-go btn-big btn-wide" data-act="unlock" disabled={!password}>開啟</button>
+        </form>
       {:else if doc.state === 'failed' && doc.error}
         <div class="wait" role="alert">
           <Icon name="warn" size={44} />
@@ -314,6 +337,21 @@
   }
   .wait .btn {
     margin-top: var(--s3);
+  }
+  .lock {
+    width: min(100%, 380px);
+  }
+  .secret {
+    display: flex;
+    gap: var(--s2);
+    width: 100%;
+    margin-top: var(--s3);
+  }
+  .lock .btn-line {
+    margin: 0;
+  }
+  .wait.lock :global(> svg) {
+    color: var(--go-text);
   }
   /* loose sheets settle into one stack: a document being laid out page by page */
   .mill {

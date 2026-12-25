@@ -19,7 +19,7 @@ import type {
   SetupStepId,
 } from './types';
 
-export type Screen = 'home' | 'print' | 'copy' | 'scan' | 'check' | 'setup' | 'settings';
+export type Screen = 'home' | 'print' | 'copy' | 'scan' | 'setup' | 'settings';
 
 export interface JobView extends JobUpdate {
   /** When the current phase began, for "why does this take so long". */
@@ -29,7 +29,11 @@ export interface JobView extends JobUpdate {
 export interface OpenDoc {
   path: string;
   name: string;
-  state: 'opening' | 'ready' | 'failed';
+  /** locked: a PDF that needs its password. */
+  state: 'opening' | 'locked' | 'ready' | 'failed';
+  /** For the next attempt only; the engine remembers one that fits. */
+  password: string | null;
+  wrongPassword: boolean;
   since: number;
   info: DocumentInfo | null;
   error: AppError | null;
@@ -74,6 +78,8 @@ class Store {
   checks = new SvelteMap<CheckId, CheckResult>();
   checking = $state(false);
   checkedAt = $state(0);
+  /** Counts requests to bring the checks into view. */
+  showChecks = $state(0);
   steps = new SvelteMap<SetupStepId, SetupStep>();
   setupJob = $state<string | null>(null);
 
@@ -203,6 +209,8 @@ class Store {
         path,
         name: path.split(/[\\/]/).pop() || path,
         state: 'opening',
+        password: null,
+        wrongPassword: false,
         since: Date.now(),
         info: null,
         error: null,
@@ -225,7 +233,7 @@ class Store {
       if (!doc) break;
       doc.since = Date.now();
       try {
-        const info = await this.api.documentInfo(doc.path);
+        const info = await this.api.documentInfo(doc.path, doc.password);
         doc.info = info;
         doc.name = info.title;
         doc.state = 'ready';
@@ -233,9 +241,21 @@ class Store {
         doc.error = toAppError(e);
         doc.state = 'failed';
         if (doc.error.code === 'cancelled') this.close(doc);
+        // We can open a protected PDF ourselves; a protected Office file only Office can.
+        if (doc.error.code === 'passwordProtected' && /\.pdf$/i.test(doc.path)) {
+          doc.state = 'locked';
+          doc.wrongPassword = doc.password !== null;
+        }
       }
+      doc.password = null;
     }
     this.#loading = false;
+  }
+
+  unlock(doc: OpenDoc, password: string) {
+    doc.password = password;
+    doc.state = 'opening';
+    void this.#load();
   }
 
   close(doc: OpenDoc) {
@@ -247,6 +267,13 @@ class Store {
   }
 
   // ---------------------------------------------------------- diagnostics ---
+
+  /** From anywhere: what is wrong? */
+  diagnose() {
+    this.go('settings');
+    this.showChecks++;
+    this.check();
+  }
 
   check() {
     this.checks.clear();

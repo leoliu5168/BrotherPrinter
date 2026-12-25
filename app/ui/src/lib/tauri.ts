@@ -19,7 +19,7 @@ export function create(): Api {
     getNetworkInfo: () => invoke('get_network_info'),
     requestWifiName: () => invoke('request_wifi_name'),
     pickFiles: () => invoke('pick_files'),
-    documentInfo: (path) => invoke('document_info', { path }),
+    documentInfo: (path, password) => invoke('document_info', { path, password }),
     cancelDocument: () => invoke('cancel_document'),
     documentPreview: (path, page, maxPx) => image('image/png', 'document_preview', { path, page, maxPx }),
     startPrint: (request) => invoke('start_print', { request }),

@@ -5,7 +5,6 @@
   import Notice from './components/Notice.svelte';
   import { app, type Screen } from './lib/store.svelte';
   import { ticker, watchVisibility } from './lib/visibility.svelte';
-  import Check from './screens/Check.svelte';
   import Choose from './screens/Choose.svelte';
   import Copy from './screens/Copy.svelte';
   import Home from './screens/Home.svelte';
@@ -19,7 +18,6 @@
     { id: 'print', name: '列印', icon: 'print' },
     { id: 'copy', name: '影印', icon: 'copy' },
     { id: 'scan', name: '掃描', icon: 'scan' },
-    { id: 'check', name: '診斷', icon: 'check' },
     ...(app.info.canSetup ? [{ id: 'setup', name: '安裝', icon: 'setup' } as const] : []),
     { id: 'settings', name: '設定', icon: 'settings' },
   ]);
@@ -82,8 +80,6 @@
         <Copy />
       {:else if app.screen === 'scan'}
         <Scan />
-      {:else if app.screen === 'check'}
-        <Check />
       {:else if app.screen === 'setup'}
         <Setup />
       {:else}

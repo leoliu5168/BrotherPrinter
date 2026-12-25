@@ -48,7 +48,7 @@
       <p class="muted">{said.hint}</p>
       {#if warning && !bad}<p class="warn"><Icon name="warn" size={20} />{statusCopy({ ...s!, state: 'attention', alerts: [warning] }).title}</p>{/if}
       {#if s?.state === 'offline' && !job}
-        <button class="btn btn-line" onclick={() => (app.go('check'), app.check())}>找出原因</button>
+        <button class="btn btn-line" onclick={() => app.diagnose()}>找出原因</button>
       {/if}
     </div>
     <div class="actions">

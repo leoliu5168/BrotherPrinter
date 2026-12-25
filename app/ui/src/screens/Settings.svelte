@@ -4,6 +4,7 @@
   import { themeCopy } from '../lib/copy';
   import { app } from '../lib/store.svelte';
   import type { Theme } from '../lib/types';
+  import Check from './Check.svelte';
 
   const theme = {
     get value() {
@@ -33,6 +34,8 @@
     </dl>
   </section>
 
+  <Check />
+
   <section>
     <h2>外觀</h2>
     <Segments label="顏色" options={Object.entries(themeCopy).map(([value, title]) => ({ value: value as Theme, title }))} bind:value={theme.value} />
@@ -50,7 +53,7 @@
 <style>
   .page {
     height: 100%;
-    padding: var(--s6) max(var(--gutter), calc((100% - 640px) / 2));
+    padding: var(--s6) max(var(--gutter), calc((100% - 720px) / 2));
   }
   h1 {
     font-size: var(--t-2xl);

@@ -198,7 +198,7 @@ export function create(): Api {
       emit('network', structuredClone(network));
     },
     pickFiles: async () => (query.get('pick') ?? '115年度業務計畫書（最終版）.docx').split('|'),
-    async documentInfo(path) {
+    async documentInfo(path, password) {
       const name = path.split('/').pop()!;
       const ext = name.split('.').pop()!.toLowerCase();
       const office = ['docx', 'pptx', 'xlsx', 'txt'].includes(ext);
@@ -207,7 +207,7 @@ export function create(): Api {
         void sleep(office ? 3500 : 350).then(resolve);
       });
       if (['doc', 'xls', 'ppt'].includes(ext)) throw { code: 'unsupportedFile', detail: 'pre-2007 Office format' };
-      if (name.includes('密碼')) throw { code: 'passwordProtected', detail: '' };
+      if (name.includes('密碼') && password !== '1234') throw { code: 'passwordProtected', detail: '' };
       const kind = ({ docx: 'word', pptx: 'powerPoint', xlsx: 'excel', txt: 'text', jpg: 'image', png: 'image' } as const)[ext as 'docx'] ?? 'pdf';
       return { path, sourcePath: path, title: name, pages: (kind as string) === 'image' ? 1 : 12, kind, fidelity: office ? 'approximate' : 'exact' };
     },

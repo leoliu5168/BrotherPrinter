@@ -86,12 +86,11 @@ async function tour(size, theme) {
     await a.page.waitForSelector('.pct');
     await nav(a.page, 'home');
     await look(a, `${tag}-home-printing`);
-    await nav(a.page, 'check');
-    await a.page.click('[data-act=start-check]');
-    await a.page.waitForFunction(() => document.querySelector('h1').textContent.includes('一切正常'));
-    await look(a, `${tag}-check-ok`);
     await nav(a.page, 'settings');
     await look(a, `${tag}-settings`);
+    await a.page.click('[data-act=start-check]');
+    await a.page.waitForFunction(() => document.querySelector('.verdict').textContent.includes('一切正常'));
+    await look(a, `${tag}-check-ok`);
     await a.close();
   })());
   jobs.push((async () => {
@@ -127,7 +126,7 @@ async function tour(size, theme) {
     await a.page.waitForTimeout(200);
     await look(a, `${tag}-home-offline`);
     await a.page.click('text=找出原因');
-    await a.page.waitForFunction(() => document.querySelector('h1').textContent.includes('個問題'));
+    await a.page.waitForFunction(() => document.querySelector('.verdict')?.textContent.includes('個問題'));
     await look(a, `${tag}-check-bad`);
     await nav(a.page, 'copy');
     await a.page.click('[data-act=start-copy]');
@@ -161,6 +160,23 @@ async function tour(size, theme) {
     await a.page.waitForSelector('[role=alert]');
     await look(a, `${tag}-print-failed`);
     await a.close();
+    const c = await say('scenario=ready&pick=合約（密碼）.pdf');
+    await nav(c.page, 'print');
+    await c.page.click('[data-act=pick]');
+    await c.page.fill('[aria-label="PDF 密碼"]', 'wrong');
+    await look(c, `${tag}-print-locked`);
+    await c.page.click('[data-act=unlock]');
+    await c.page.waitForSelector('.lock [role=alert]');
+    await look(c, `${tag}-print-wrong`);
+    await c.page.fill('[aria-label="PDF 密碼"]', '1234');
+    await c.page.press('[aria-label="PDF 密碼"]', 'Enter');
+    await c.page.waitForSelector('.paper img');
+    await nav(c.page, 'scan');
+    await c.page.selectOption('#dpi', '1200');
+    await look(c, `${tag}-scan-1200`);
+    await c.page.click('text=黑白文字');
+    if ((await c.page.inputValue('#dpi')) !== '600') problems.push(`${size}: text mode above 600 dpi`);
+    await c.close();
     if (size === 'pc') {
       const b = await say('scenario=driverMissing');
       await nav(b.page, 'setup');
@@ -185,7 +201,7 @@ async function backButton() {
   const depth = () => page.evaluate(() => (history.state?.away ? 1 : 0));
   await page.waitForSelector('[data-act=print]');
   if (await depth()) problems.push('back: an entry exists at home');
-  for (const path of [['print'], ['scan', 'copy', 'check']]) {
+  for (const path of [['print'], ['scan', 'copy', 'settings']]) {
     for (const id of path) await nav(page, id);
     if ((await depth()) !== 1) problems.push(`back: no entry on ${path}`);
     await page.evaluate(() => history.back());
@@ -210,7 +226,7 @@ async function measure() {
     new PerformanceObserver((l) => l.getEntries().forEach((e) => (window.long = Math.max(window.long, e.duration)))).observe({ entryTypes: ['longtask'] });
   });
   const feedback = [];
-  for (const id of ['print', 'copy', 'scan', 'check', 'setup', 'settings', 'home']) {
+  for (const id of ['print', 'copy', 'scan', 'setup', 'settings', 'home']) {
     feedback.push(
       await page.evaluate(
         (id) =>
@@ -229,7 +245,7 @@ async function measure() {
   };
   const cycle = async (n) => {
     for (let i = 0; i < n; i++) {
-      for (const id of ['print', 'scan', 'copy', 'check', 'home']) await page.evaluate((id) => document.querySelector(`[data-nav=${id}]`).click(), id);
+      for (const id of ['print', 'scan', 'copy', 'settings', 'home']) await page.evaluate((id) => document.querySelector(`[data-nav=${id}]`).click(), id);
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
     }
   };

@@ -5,6 +5,10 @@
   import type { CheckResult, FixId } from '../lib/types';
 
   let fixing = $state<FixId | null>(null);
+  let place: HTMLElement;
+  $effect(() => {
+    if (app.showChecks) place.scrollIntoView({ block: 'start' });
+  });
   const list = $derived(
     expectedChecks(app.info.os).map((id) => {
       const result = app.checks.get(id) ?? null;
@@ -44,15 +48,17 @@
   }
 </script>
 
-<div class="page scroll">
+<section bind:this={place} id="checks">
+  <h2>診斷</h2>
   <header>
     <div aria-live="polite">
-      <h1 class={{ bad: done && failed.length > 0 }}>{verdict.title}</h1>
+      <strong class={['verdict', { bad: done && failed.length > 0 }]}>{verdict.title}</strong>
       <p class="muted">{verdict.hint}</p>
     </div>
-    <button class="btn btn-go btn-big" data-act="start-check" disabled={app.checking} onclick={() => app.check()}>{app.checking ? '檢查中' : done ? '再檢查一次' : '開始檢查'}</button>
+    <button class="btn btn-go" data-act="start-check" disabled={app.checking} onclick={() => app.check()}>{app.checking ? '檢查中' : done ? '再檢查一次' : '開始檢查'}</button>
   </header>
 
+  {#if app.checking || app.checks.size}
   <ol>
     {#each list as { id, result, outcome } (id)}
       <li class={outcome ?? 'idle'}>
@@ -72,6 +78,7 @@
       </li>
     {/each}
   </ol>
+  {/if}
 
   <footer>
     <div>
@@ -80,22 +87,29 @@
     </div>
     <button class="btn btn-line" onclick={report}><Icon name="save" size={20} />匯出報告</button>
   </footer>
-</div>
+</section>
 
 <style>
-  .page {
-    height: 100%;
-    padding: var(--s6) max(var(--gutter), calc((100% - 760px) / 2));
+  section {
+    padding: var(--s5) 0;
+    border-bottom: 1px solid var(--line);
+    scroll-margin-top: 0;
+  }
+  h2 {
+    font-size: var(--t-lg);
+    margin-bottom: var(--s2);
   }
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--s5);
-    margin-bottom: var(--s5);
   }
-  h1 {
-    font-size: var(--t-2xl);
+  .verdict {
+    font-size: var(--t-lg);
+  }
+  ol {
+    margin-top: var(--s3);
   }
   .bad {
     color: var(--red-text);
@@ -167,7 +181,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--s4);
-    margin-top: var(--s5);
+    margin-top: var(--s4);
   }
   footer .btn {
     flex: none;
@@ -178,9 +192,6 @@
     }
   }
   @media (max-width: 719.98px) {
-    .page {
-      padding: var(--s5) var(--gutter);
-    }
     header {
       display: grid;
     }

@@ -49,7 +49,7 @@ export interface Api {
   requestWifiName(): Promise<void>;
   /** Shows the system's file chooser; empty when the user backs out. */
   pickFiles(): Promise<string[]>;
-  documentInfo(path: string): Promise<DocumentInfo>;
+  documentInfo(path: string, password: string | null): Promise<DocumentInfo>;
   cancelDocument(): Promise<void>;
   documentPreview(path: string, page: number, maxPx: number): Promise<Blob>;
   startPrint(request: PrintRequest): Promise<string>;
