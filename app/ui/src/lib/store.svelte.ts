@@ -72,6 +72,8 @@ class Store {
   current = $state(0);
   options = $state<PrintOptions>(defaultOptions());
   pages = $state<ScannedPage[]>([]);
+  /** Resolution asked for with the latest scan. */
+  askedDpi = 0;
   /** Bumped when a page's picture changes under the same id. */
   revision = new SvelteMap<string, number>();
 
@@ -157,7 +159,11 @@ class Store {
     if (at >= 0) this.jobs[at] = view;
     else this.jobs.push(view);
     if (isFinal(update)) {
-      if (update.kind === 'scan' && update.scanned.length) this.pages.push(...update.scanned);
+      if (update.kind === 'scan' && update.scanned.length) {
+        this.pages.push(...update.scanned);
+        const dpi = update.scanned[0]!.dpi;
+        if (dpi < this.askedDpi) this.tell(`這台機器實際以 ${dpi} dpi 掃描，這是它回報的上限`);
+      }
       if (update.id === this.setupJob) this.setupJob = null;
       if (this.jobs.length > 20) this.jobs.splice(0, this.jobs.length - 20);
       if (update.phase !== 'failed') setTimeout(() => this.dismiss(update.id), 6000);

@@ -30,7 +30,7 @@
     if (!formats.some(([value]) => value === format)) format = 'pdf';
   });
 
-  const scan = () => app.run(app.api.startScan({ dpi, color, paper, brightness: 50, contrast: 50, route: 'auto' }));
+  const scan = () => ((app.askedDpi = dpi), app.run(app.api.startScan({ dpi, color, paper, brightness: 50, contrast: 50, route: 'auto' })));
   const name = () => {
     const d = new Date();
     const two = (n: number) => String(n).padStart(2, '0');
