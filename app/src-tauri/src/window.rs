@@ -1,12 +1,17 @@
 //! The one window: created hidden, shown when it has something to show, quiet while hidden.
 use crate::{events, ShellExt};
 use bp_types::Theme;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, DragDropEvent, Manager, Url, WebviewWindowBuilder, Window, WindowEvent};
 
 pub const LABEL: &str = "main";
-/// If the page has not reported by now, something is slow or wrong: better seen than hidden.
-const SHOW_ANYWAY: Duration = Duration::from_millis(1500);
+/// The page reports when its first screen is drawn. A browser may put off drawing while the
+/// window is hidden, though, so once loaded the page only gets the time it takes to ask for the
+/// settings and lay itself out.
+const LOADED: Duration = Duration::from_millis(150);
+/// If nothing has happened by now, something is slow or wrong: better seen than hidden.
+const ANYWAY: Duration = Duration::from_millis(1500);
 
 /// Replaces the arguments that wry would pass, so its own switches come first: no mini menu and
 /// no SmartScreen lookups for a page that is part of the program and cannot navigate away.
@@ -20,21 +25,29 @@ SpareRendererForSitePerProcess,BackForwardCache,Translate,MediaRouter,Optimizati
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let config = &app.config().app.windows[0];
     let builder = WebviewWindowBuilder::from_config(app, config)?.on_navigation(is_our_page);
+    let builder = builder.on_page_load(|window, load| {
+        if load.event() == PageLoadEvent::Finished {
+            show_after(window.app_handle(), LOADED);
+        }
+    });
     #[cfg(windows)]
     let builder = builder.additional_browser_args(BROWSER_ARGS);
     #[cfg(desktop)]
     let builder = builder.theme(forced(app.shell().engine.settings().theme));
     builder.build()?;
 
+    show_after(app, ANYWAY);
+    Ok(())
+}
+
+fn show_after(app: &AppHandle, delay: Duration) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(SHOW_ANYWAY).await;
+        tokio::time::sleep(delay).await;
         if !app.shell().page_ready() {
-            tracing::warn!("the page is not ready yet, showing the window anyway");
             show(&app);
         }
     });
-    Ok(())
 }
 
 /// The commands are for our own page only, and there is no link that leads elsewhere.
@@ -49,8 +62,10 @@ pub fn show(app: &AppHandle) {
         if !window.is_visible().unwrap_or(false) {
             let _ = window.show();
             let _ = window.set_focus();
+            tracing::info!("window shown {} ms after the start", app.state::<Instant>().elapsed().as_millis());
         }
     }
+    // A phone shows the page from the start.
     #[cfg(mobile)]
     let _ = app;
 }
@@ -75,7 +90,8 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
                 visible(app, window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false));
             }
         }
-        WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => events::drag_hover(app, true),
+        // Dragged text comes without paths.
+        WindowEvent::DragDrop(DragDropEvent::Enter { paths, .. }) if !paths.is_empty() => events::drag_hover(app, true),
         WindowEvent::DragDrop(DragDropEvent::Leave) => events::drag_hover(app, false),
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
             events::drag_hover(app, false);

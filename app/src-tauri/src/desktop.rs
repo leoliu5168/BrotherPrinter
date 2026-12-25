@@ -25,6 +25,21 @@ pub fn plugins(builder: Builder<Wry>) -> Builder<Wry> {
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
 }
 
+/// The installer brings WebView2 along. The bare exe on an old Windows 10 would otherwise just
+/// not start, without a word.
+#[cfg(windows)]
+pub fn browser_present() -> bool {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
+    let present = tauri::webview_version().is_ok();
+    if !present {
+        let text = w!("這台電腦缺少 Microsoft Edge WebView2，SwiftPrint 需要它才能顯示畫面。\n\n請改用 SwiftPrint 安裝程式，它會自動補上；或從 Microsoft 網站下載「WebView2 Runtime」安裝後再開啟。");
+        // SAFETY: both texts are static and end with a zero; no owner window.
+        unsafe { MessageBoxW(None, text, w!("SwiftPrint 印表助手"), MB_ICONINFORMATION) };
+    }
+    present
+}
+
 pub fn command_line_files() -> Vec<PathBuf> {
     files::from_arguments(std::env::args_os().skip(1), &std::env::current_dir().unwrap_or_default())
 }

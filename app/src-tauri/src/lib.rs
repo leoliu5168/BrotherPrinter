@@ -19,6 +19,7 @@ use files::Allowed;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_bp_device::{DeviceEvent, DeviceExt, WifiInfo};
 
@@ -147,9 +148,15 @@ fn device_event(app: &AppHandle, event: DeviceEvent) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let started = Instant::now();
     #[cfg(desktop)]
     log_to_stderr();
+    #[cfg(windows)]
+    if !system::browser_present() {
+        return;
+    }
     system::plugins(tauri::Builder::default())
+        .manage(started)
         .plugin(tauri_plugin_bp_device::init())
         .invoke_handler(commands::all())
         .on_window_event(window::on_event)
