@@ -11,6 +11,7 @@
     <div>
       <strong>{said?.title ?? app.notice.text}</strong>
       {#if said}<span>{said.hint}</span>{/if}
+      {#if app.notice.place}<button class="go" onclick={() => app.run(app.api.openSaved())}>開啟資料夾</button>{/if}
     </div>
     <button class="icon-btn" aria-label="關閉" onclick={() => (app.notice = null)}><Icon name="close" size={20} /></button>
   </div>
@@ -32,6 +33,12 @@
     background: var(--paper);
     box-shadow: var(--shadow-float);
     color: var(--go-text);
+  }
+  .go {
+    padding: var(--s1) 0;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .bad {
     color: var(--red-text);

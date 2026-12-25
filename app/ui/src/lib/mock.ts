@@ -212,6 +212,7 @@ export function create(): Api {
       return { path, sourcePath: path, title: name, pages: (kind as string) === 'image' ? 1 : 12, kind, fidelity: office ? 'approximate' : 'exact' };
     },
     cancelDocument: async () => stopDocument(),
+    closeDocuments: async () => {},
     async documentPreview(path, page, maxPx) {
       await sleep(180);
       return letter(path.split('/').pop()!.replace(/\.\w+$/, ''), page, path.endsWith('pptx'), maxPx);
@@ -219,7 +220,7 @@ export function create(): Api {
     startPrint: async (r) => job('print', r.title, [['waking', 7000], ['connecting', 300], ['rendering', 200], ['sending', 9000, true]]),
     startScan: async (r) =>
       job('scan', '', [['waking', 7000], ['connecting', 500], ['scanning', 6000, true], ['processing', 500]], (u) => {
-        const page = { id: `scan-${++nth}`, path: '', width: 2480, height: 3508, dpi: r.dpi, turns: 0 };
+        const page = { id: `scan-${++nth}`, path: '', width: 2480, height: 3508, dpi: r.dpi, bytes: Math.round(2.3e6 * (r.dpi / 300) ** 2), turns: 0 };
         scans.set(page.id, page);
         u.scanned = [page];
       }),
@@ -282,7 +283,14 @@ export function create(): Api {
     },
     pickDriver: async () => 'C:\\Users\\me\\Downloads\\DCP-1610W.exe',
     openDriverPage: async () => {},
-    exportReport: async () => 'SwiftPrint 報告.txt',
+    async exportReport() {
+      for (let i = 1; i <= 10; i++) {
+        await sleep(150);
+        emit('report-progress', i / 10);
+      }
+      return '下載/SwiftPrint/SwiftPrint 診斷報告.txt';
+    },
+    openSaved: async () => {},
     printServiceEnabled: async () => query.get('service') === 'on',
     openPrintServiceSettings: async () => {},
     ready: async () => {},

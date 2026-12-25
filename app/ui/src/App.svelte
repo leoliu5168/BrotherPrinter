@@ -60,7 +60,7 @@
   });
 </script>
 
-<div class="frame">
+<div class="frame" style:height={app.held ? `${app.held}px` : undefined}>
   {#if app.started}
     <nav aria-label="主要功能">
       {#each items as item (item.id)}

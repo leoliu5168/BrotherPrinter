@@ -115,18 +115,28 @@ async fn ask_place(app: &AppHandle, title: &str, name: &str, kind: &str, ext: &s
 
 pub async fn save_scan(app: &AppHandle, page_ids: &[String], format: ExportFormat, name: &str) -> Result<Option<String>> {
     let kind = match format {
-        ExportFormat::Pdf => "PDF 文件",
+        ExportFormat::Pdf | ExportFormat::PdfSmall => "PDF 文件",
         ExportFormat::Jpg => "JPG 圖片",
         ExportFormat::Png => "PNG 圖片",
     };
     let Some(mut dest) = ask_place(app, "儲存掃描", name, kind, files::extension(format)).await? else {
         return Ok(None);
     };
-    if format != ExportFormat::Pdf && page_ids.len() > 1 {
+    if !format.is_pdf() && page_ids.len() > 1 {
         dest = files::free_for_numbering(&dest, page_ids.len());
     }
     let first = app.shell().engine.export_scan(page_ids, format, &dest).await?;
+    *crate::lock(&app.shell().saved) = Some(first.clone());
     Ok(Some(first.display().to_string()))
+}
+
+/// Shows what was saved last in its folder, ready to be copied.
+pub async fn open_saved(app: &AppHandle) -> Result<()> {
+    let saved = crate::lock(&app.shell().saved).clone();
+    match saved {
+        Some(path) => share(app, vec![path]).await,
+        None => Ok(()),
+    }
 }
 
 /// Computers have no common way to share: show the files, ready to be dragged anywhere.
@@ -144,7 +154,11 @@ pub async fn open_driver_page(app: &AppHandle) -> Result<()> {
 
 pub async fn export_report(app: &AppHandle) -> Result<Option<String>> {
     match ask_place(app, "儲存診斷報告", files::REPORT, "文字檔", "txt").await? {
-        Some(dest) => Ok(Some(app.shell().engine.export_report(&dest).await?.display().to_string())),
+        Some(dest) => {
+            let path = app.shell().engine.export_report(&dest).await?;
+            *crate::lock(&app.shell().saved) = Some(path.clone());
+            Ok(Some(path.display().to_string()))
+        }
         None => Ok(None),
     }
 }

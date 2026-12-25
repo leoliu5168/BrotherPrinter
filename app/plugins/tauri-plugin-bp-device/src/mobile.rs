@@ -128,6 +128,10 @@ impl<R: Runtime> Device<R> {
     pub async fn open_print_service_settings(&self) -> Result<()> {
         self.ask("openPrintServiceSettings", ()).await
     }
+    /// Shows Downloads/SwiftPrint in the phone's file manager.
+    pub async fn open_downloads(&self) -> Result<()> {
+        self.ask("openDownloads", ()).await
+    }
     /// Stores the files in Downloads/SwiftPrint and returns that place in readable form.
     pub async fn save_to_downloads(&self, files: &[PathBuf]) -> Result<String> {
         self.ask::<Place>("saveToDownloads", Paths { paths: files }).await.map(|p| p.place)

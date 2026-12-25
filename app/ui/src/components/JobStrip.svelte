@@ -36,6 +36,9 @@
       {#if job.progress !== null}<span class="num pct">{Math.round(job.progress * 100)}%</span>{/if}
       <button class="btn act" onclick={() => app.api.cancelJob(job.id)}>取消</button>
     {:else}
+      {#if job.phase === 'done' && job.kind === 'print' && app.docs.length && !app.batch}
+        <button class="btn act" data-act="clear-printed" onclick={() => (app.dismiss(job.id), app.clearDocs())}>清空檔案</button>
+      {/if}
       {#if job.phase === 'failed'}<button class="btn act" onclick={() => (app.dismiss(job.id), app.diagnose())}>診斷</button>{/if}
       <button class="icon-btn" aria-label="關閉" onclick={() => app.dismiss(job.id)}><Icon name="close" /></button>
     {/if}

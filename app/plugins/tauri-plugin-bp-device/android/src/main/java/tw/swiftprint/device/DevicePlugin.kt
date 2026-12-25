@@ -2,6 +2,7 @@ package tw.swiftprint.device
 
 import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ComponentName
@@ -12,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.print.PrintManager
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
 import android.webkit.WebView
@@ -40,6 +42,8 @@ private const val FILE_ACCESS = "fileAccess"
 private const val NOT_SUPPORTED = "notSupportedHere"
 
 private const val LOCATION = "location"
+/** Android's own provider for the files that everybody sees. */
+private const val EXTERNAL_FILES = "com.android.externalstorage.documents"
 private const val STORAGE = "storage"
 
 @InvokeArg
@@ -239,6 +243,28 @@ class DevicePlugin(activity: Activity) : Plugin(activity) {
         } catch (e: ActivityNotFoundException) {
             invoke.reject("no print settings", NOT_SUPPORTED)
         }
+    }
+
+    /** The folder itself where the file manager can be told so, else the list of downloads. */
+    @Command
+    fun openDownloads(invoke: Invoke) {
+        val activity = MainScreen.activity ?: return gone(invoke)
+        val folder = DocumentsContract.buildDocumentUri(EXTERNAL_FILES, "primary:${Downloads.PLACE}")
+        val ways = listOf(
+            Intent(Intent.ACTION_VIEW).setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR),
+            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS),
+        )
+        for (way in ways) {
+            try {
+                activity.startActivity(way)
+                return invoke.resolve()
+            } catch (e: ActivityNotFoundException) {
+                // The next one.
+            } catch (e: SecurityException) {
+                // Some makers keep their file manager to themselves.
+            }
+        }
+        invoke.reject("no file manager", NOT_SUPPORTED)
     }
 
     // --- helpers ---

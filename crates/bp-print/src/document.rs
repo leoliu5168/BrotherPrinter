@@ -10,6 +10,7 @@ use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, Tar
 use hayro::{render_into, RenderCache, RenderSettings};
 use image::metadata::Orientation;
 use std::path::Path;
+use std::sync::Arc;
 
 const POINTS_PER_INCH: f64 = 72.0;
 /// Unprintable border in points: left, top, right, bottom (brlaser's HWMargins).
@@ -28,6 +29,45 @@ pub enum Document {
 
 // ----------------------------------------------------------------- opening ---
 
+/// From this size on a file is not read as a whole: a PDF of 200 scanned pages has half a gigabyte,
+/// more than a phone gives one app, while showing or printing a page needs only that page.
+const LARGE: u64 = 16 << 20;
+
+enum Bytes {
+    Read(Vec<u8>),
+    Mapped(memmap2::Mmap),
+}
+
+impl Bytes {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let file = std::fs::File::open(path)?;
+        if file.metadata()?.len() >= LARGE {
+            // Safety: the file must not be cut short meanwhile. On Android it is our own copy, and
+            // Windows does not let anybody do that to a mapped file.
+            if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
+                return Ok(Self::Mapped(map));
+            }
+        }
+        std::fs::read(path).map(Self::Read)
+    }
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Read(data) => data,
+            Self::Mapped(map) => map,
+        }
+    }
+}
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
 fn unsupported(detail: impl Into<String>) -> AppError {
     AppError::new(ErrorCode::UnsupportedFile, detail)
 }
@@ -40,10 +80,10 @@ impl Document {
     /// Decided by content, so a wrong extension does not matter. `password` is for protected PDFs.
     pub fn open(path: &Path, password: Option<&str>) -> Result<Self> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let data = std::fs::read(path).map_err(|e| AppError::new(ErrorCode::FileAccess, format!("{name}: {e}")))?;
+        let data = Bytes::open(path).map_err(|e| AppError::new(ErrorCode::FileAccess, format!("{name}: {e}")))?;
         let head = &data[..data.len().min(1024)];
         if head.windows(5).any(|w| w == b"%PDF-") {
-            let pdf = Pdf::new_with_password(data, password.unwrap_or_default()).map_err(|e| match e {
+            let pdf = Pdf::new_with_password(Arc::new(data), password.unwrap_or_default()).map_err(|e| match e {
                 LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
                     AppError::new(ErrorCode::PasswordProtected, e.to_string())
                 }

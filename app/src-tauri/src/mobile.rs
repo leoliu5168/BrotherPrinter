@@ -91,6 +91,10 @@ pub async fn export_report(app: &AppHandle) -> Result<Option<String>> {
     to_downloads(app, &[path]).await
 }
 
+pub async fn open_saved(app: &AppHandle) -> Result<()> {
+    app.device().open_downloads().await
+}
+
 /// Copies the files out and removes ours, whether that worked or not.
 async fn to_downloads(app: &AppHandle, paths: &[PathBuf]) -> Result<Option<String>> {
     let place = app.device().save_to_downloads(paths).await;

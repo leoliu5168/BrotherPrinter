@@ -464,7 +464,10 @@ async fn a_moved_printer_is_found_again() {
 #[tokio::test]
 async fn the_report_is_useful_and_discreet() {
     let sim = Sim::start(Options::default()).await;
-    let text = capture_report(sim.ip, ports(&sim), Some(printer_sim::SSID)).await;
+    let steps = std::sync::Mutex::new(Vec::new());
+    let text = capture_report(sim.ip, ports(&sim), Some(printer_sim::SSID), |part| steps.lock().unwrap().push(part)).await;
+    let steps = steps.into_inner().unwrap();
+    assert!(steps.windows(2).all(|w| w[0] < w[1]) && steps.last() == Some(&1.0), "{steps:?}");
     assert!(text.contains("DCP-1610W") && text.contains("CGRAY 300,300: greeting \"+OK 200\", reply "), "{text}");
     assert!(!text.contains(printer_sim::SERIAL) && text.contains("***0042"));
     assert!(!text.contains(printer_sim::SSID));
@@ -495,7 +498,7 @@ fn page(dir: &Dir, orientation: Option<u8>) -> ScannedPage {
     let path = dir.0.join(format!("{id}.jpg"));
     std::fs::write(&path, jpeg).unwrap();
     let turned = matches!(orientation, Some(6 | 8));
-    ScannedPage { id, path, width: if turned { 20 } else { 40 }, height: if turned { 40 } else { 20 }, dpi: 72 }
+    ScannedPage { id, path, width: if turned { 20 } else { 40 }, height: if turned { 40 } else { 20 }, dpi: 72, bytes: 1 }
 }
 
 #[tokio::test]
@@ -611,4 +614,40 @@ async fn both_kinds_of_machine_scan() {
         let page = scan(sim.ip, ports(&sim), &request(300, ScanColor::Color), &dir.0, &ctx).await.unwrap().remove(0);
         assert_eq!((page.dpi, page.width, page.height), (300, 2480, 3437));
     }
+}
+
+#[tokio::test]
+async fn a_small_pdf_is_much_smaller_and_keeps_paper_size_and_turn() {
+    let dir = Dir::new("small");
+    // A page with grain, as a scan has it, turned by its tag.
+    let (w, h) = (1240u32, 1754u32);
+    let mut seed = 7u32;
+    let pixels: Vec<u8> = (0..w * h * 3)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            190 + (seed >> 27) as u8
+        })
+        .collect();
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 88).encode(&pixels, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).unwrap();
+    let path = dir.0.join("page.jpg");
+    std::fs::write(&path, &jpeg).unwrap();
+    let page = ScannedPage { id: "p".into(), path, width: w, height: h, dpi: 600, bytes: jpeg.len() as u64 };
+    let mut boxes = Vec::new();
+    let mut sizes = Vec::new();
+    for format in [ExportFormat::Pdf, ExportFormat::PdfSmall] {
+        let dest = dir.0.join(format!("{format:?}.pdf"));
+        export_pages(&[page.clone(), page.clone()], format, &dest).await.unwrap();
+        let data = std::fs::read(&dest).unwrap();
+        let text = String::from_utf8_lossy(&data);
+        let from = text.find("/MediaBox").unwrap();
+        boxes.push(text[from..from + 40].to_string());
+        assert!(text.contains("/Count 2"));
+        if format == ExportFormat::PdfSmall {
+            assert!(text.contains("/Width 310/Height 439"), "150 dpi");
+        }
+        sizes.push(data.len());
+    }
+    assert_eq!(boxes[0], boxes[1]);
+    assert!(sizes[1] * 8 < sizes[0], "{sizes:?}");
 }

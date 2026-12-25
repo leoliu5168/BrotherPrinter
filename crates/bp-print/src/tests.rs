@@ -543,3 +543,37 @@ async fn protected_pdfs_open_with_their_password_only() {
         assert_eq!(hbp::decode::pages(&sink.await.unwrap(), 604).len(), 2);
     }
 }
+
+/// Above LARGE a file is mapped instead of read; it must open, show and print all the same.
+#[tokio::test]
+async fn a_large_pdf_opens_without_being_read_as_a_whole() {
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut at = Vec::new();
+    let draw = "0 0 100 100 re f";
+    let filler = vec![b' '; 17 << 20];
+    let objects: [Vec<u8>; 5] = [
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Count 1/Kids[3 0 R]>>".to_vec(),
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>".to_vec(),
+        format!("<</Length {}>>stream\n{draw}\nendstream", draw.len()).into_bytes(),
+        [format!("<</Length {}>>stream\n", filler.len()).as_bytes(), &filler, b"\nendstream"].concat(),
+    ];
+    for (i, object) in objects.iter().enumerate() {
+        at.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n", i + 1).bytes());
+        pdf.extend(object);
+        pdf.extend(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend(b"xref\n0 6\n0000000000 65535 f \n");
+    at.iter().for_each(|at| pdf.extend(format!("{at:010} 00000 n \n").bytes()));
+    pdf.extend(format!("trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    let path = std::env::temp_dir().join(format!("bp-print-large-{}.pdf", std::process::id()));
+    std::fs::write(&path, pdf).unwrap();
+    assert_eq!(document_info(&path, None).await.unwrap().pages, 1);
+    let png = render_preview(&path, None, 1, 100).await.unwrap();
+    let image = image::load_from_memory(&png).unwrap().to_luma8();
+    // The square lies at the bottom left.
+    assert!(image.get_pixel(20, 80).0[0] < 20 && image.get_pixel(80, 20).0[0] > 235);
+    std::fs::remove_file(path).unwrap();
+}

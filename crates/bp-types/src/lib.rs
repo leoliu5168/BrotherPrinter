@@ -293,14 +293,26 @@ pub struct ScannedPage {
     pub width: u32,
     pub height: u32,
     pub dpi: u16,
+    /// Size of the file, so that the page can tell how large the document will be.
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExportFormat {
     Pdf,
+    /// Chosen by the page for sending when the file would be too large for mail and messengers:
+    /// 150 dpi and stronger compression, about a tenth of the size.
+    PdfSmall,
     Jpg,
     Png,
+}
+
+impl ExportFormat {
+    /// All pages in one file.
+    pub fn is_pdf(self) -> bool {
+        matches!(self, Self::Pdf | Self::PdfSmall)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

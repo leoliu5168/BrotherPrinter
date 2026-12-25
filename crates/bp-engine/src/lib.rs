@@ -30,6 +30,8 @@ pub enum Event {
     Check(CheckResult),
     ChecksDone,
     SetupStep(SetupStep),
+    /// How much of the report is done, from 0 to 1.
+    ReportProgress(f32),
 }
 
 #[derive(Debug, Clone)]
@@ -618,7 +620,8 @@ impl Inner {
             Some(p) => {
                 let _ = writeln!(out, "printer: {} at {}", p.model, p.ip);
                 let _ = writeln!(out, "status: {:?}", lock(&self.status));
-                out.push_str(&bp_net::capture_report(p.ip, self.ports, network.host.ssid.as_deref()).await);
+                let progress = |part| self.emit(Event::ReportProgress(part));
+                out.push_str(&bp_net::capture_report(p.ip, self.ports, network.host.ssid.as_deref(), progress).await);
             }
             None => out.push_str("printer: none selected\n"),
         }

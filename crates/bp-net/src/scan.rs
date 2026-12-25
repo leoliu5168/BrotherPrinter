@@ -124,7 +124,8 @@ async fn page(
         let _ = std::fs::remove_file(path);
         return Err(AppError::cancelled());
     }
-    Ok(ScannedPage { id, path, width, height, dpi: window.dpi })
+    let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+    Ok(ScannedPage { id, path, width, height, dpi: window.dpi, bytes })
 }
 
 struct Temp(PathBuf);

@@ -9,7 +9,7 @@ import type {
   DiscoverySource,
   DocumentKind,
   ErrorCode,
-  ExportFormat,
+  SaveFormat,
   FitMode,
   FixId,
   JobKind,
@@ -98,7 +98,7 @@ export const errorCopy = {
   },
   corruptFile: { title: '檔案內容不完整', hint: '檔案可能沒有下載完，或已經損壞。請重新下載或另存一份。' },
   passwordProtected: { title: '這份文件有密碼保護', hint: '請用原本的程式開啟，移除密碼或另存一份，再回來列印。' },
-  fileAccess: { title: '讀不到這個檔案', hint: '檔案可能被移動、刪除，或正由其他程式使用。' },
+  fileAccess: { title: '讀不到這個檔案', hint: '檔案可能被移動、刪除，或正由其他程式使用。儲存時也可能是空間不足。' },
   driverMissing: { title: '還缺少驅動程式', hint: '從 Brother 官方網站下載後，安裝會自動繼續。' },
   needsAdmin: { title: '需要系統管理員權限', hint: '請在 Windows 詢問時按「是」，再試一次。' },
   notSupportedHere: { title: '這台裝置不支援這個功能', hint: '請改用另一種方式，或在電腦版上操作。' },
@@ -247,7 +247,7 @@ export const exportCopy = {
   pdf: 'PDF',
   jpg: 'JPG',
   png: 'PNG',
-} satisfies Record<ExportFormat, string>;
+} satisfies Record<SaveFormat, string>;
 
 export const docKindCopy = {
   pdf: 'PDF',
@@ -406,3 +406,7 @@ export const setupCopy = {
 } satisfies Record<SetupStepId, Said>;
 
 export const setupOrder = Object.keys(setupCopy) as SetupStepId[];
+
+/** For people: 27 MB, 1.2 GB. */
+export const fileSize = (bytes: number) =>
+  bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${Math.round(bytes / 1e6)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;

@@ -1,5 +1,6 @@
 // Everything the screens share. Screens read it, the engine's events write it.
-import { SvelteMap } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import type { Batch } from './batches';
 import { connect, type Api } from './api';
 import { toAppError } from './copy';
 import type {
@@ -34,6 +35,8 @@ export interface OpenDoc {
   /** For the next attempt only; the engine remembers one that fits. */
   password: string | null;
   wrongPassword: boolean;
+  /** The password window is open for it, also while a password is being tried. */
+  asking: boolean;
   since: number;
   info: DocumentInfo | null;
   error: AppError | null;
@@ -74,6 +77,10 @@ class Store {
   pages = $state<ScannedPage[]>([]);
   /** Resolution asked for with the latest scan. */
   askedDpi = 0;
+  /** Pages that have been saved or shared as they are. */
+  kept = new SvelteSet<string>();
+  /** A long print in portions: what is left, and how many portions there were. */
+  batch = $state<{ left: Batch[]; total: number } | null>(null);
   /** Bumped when a page's picture changes under the same id. */
   revision = new SvelteMap<string, number>();
 
@@ -88,7 +95,9 @@ class Store {
   dragging = $state(false);
   /** Android: whether other apps can print through us. undefined = not asked yet. */
   printService = $state<boolean | null | undefined>(undefined);
-  notice = $state<{ text: string; error: AppError | null } | null>(null);
+  notice = $state<{ text: string; error: AppError | null; place: boolean } | null>(null);
+  /** The report: how far it is while it is written, then where it lies. */
+  report = $state<{ progress: number; place: string | null } | null>(null);
   now = $state(Date.now());
 
   printer = $derived(this.settings.printer);
@@ -124,6 +133,9 @@ class Store {
       this.checkedAt = Date.now();
     });
     api.on('setup-step', (s) => this.steps.set(s.id, s));
+    api.on('report-progress', (part) => {
+      if (this.report && this.report.place === null) this.report.progress = Math.max(this.report.progress, part);
+    });
     api.on('open-file', (e) => this.open(e.paths));
     api.on('drag-hover', (over) => (this.dragging = over));
     [this.info, this.settings] = await Promise.all([api.appInfo(), api.getSettings()]);
@@ -144,10 +156,11 @@ class Store {
     this.choosing = false;
   }
 
-  tell(text: string, error: AppError | null = null) {
+  /** place: the text says where something was saved, and a tap leads there. */
+  tell(text: string, error: AppError | null = null, place = false) {
     clearTimeout(this.#noticeTimer);
-    this.notice = { text, error };
-    this.#noticeTimer = window.setTimeout(() => (this.notice = null), error ? 9000 : 4500);
+    this.notice = { text, error, place };
+    this.#noticeTimer = window.setTimeout(() => (this.notice = null), error || place ? 9000 : 4500);
   }
 
   /** Runs something that may fail and says so in plain words. */
@@ -236,6 +249,7 @@ class Store {
         state: 'opening',
         password: null,
         wrongPassword: false,
+        asking: false,
         since: Date.now(),
         info: null,
         error: null,
@@ -262,13 +276,16 @@ class Store {
         doc.info = info;
         doc.name = info.title;
         doc.state = 'ready';
+        doc.asking = false;
       } catch (e) {
         doc.error = toAppError(e);
         doc.state = 'failed';
+        doc.asking = false;
         if (doc.error.code === 'cancelled') this.close(doc);
         // We can open a protected PDF ourselves; a protected Office file only Office can.
         if (doc.error.code === 'passwordProtected' && /\.pdf$/i.test(doc.path)) {
           doc.state = 'locked';
+          doc.asking = true;
           doc.wrongPassword = doc.password !== null;
         }
       }
@@ -288,7 +305,44 @@ class Store {
     if (at < 0) return;
     if (doc.state === 'opening') void this.api.cancelDocument();
     this.docs.splice(at, 1);
+    void this.api.closeDocuments([doc.path]).catch(() => {});
     if (this.current >= at && this.current > 0) this.current--;
+  }
+
+  /** All documents at once. The files themselves stay, and jobs that were sent go on. */
+  clearDocs() {
+    if (this.docs.some((d) => d.state === 'opening')) void this.api.cancelDocument();
+    void this.api.closeDocuments(this.docs.map((d) => d.path)).catch(() => {});
+    this.docs = [];
+    this.current = 0;
+    this.batch = null;
+  }
+
+  // -------------------------------------------------------- scanned pages ---
+
+  /** Pages that are neither saved nor shared yet. */
+  unsaved = $derived(this.pages.filter((p) => !this.kept.has(p.id)).length);
+
+  async clearPages() {
+    const ids = this.pages.map((p) => p.id);
+    this.pages = [];
+    this.kept.clear();
+    for (const id of ids) await this.api.deletePage(id).catch(() => {});
+  }
+
+  // --------------------------------------------------------------- dialogs ---
+
+  /** Height of the page while something floats above it; the keyboard must not squeeze it. */
+  held = $state(0);
+  #holders = 0;
+  #letGo = 0;
+  hold() {
+    clearTimeout(this.#letGo);
+    if (this.#holders++ === 0 && !this.held) this.held = document.querySelector('.frame')?.clientHeight ?? 0;
+  }
+  release() {
+    // The keyboard takes a moment to leave.
+    if (--this.#holders === 0) this.#letGo = window.setTimeout(() => (this.held = 0), 450);
   }
 
   // ---------------------------------------------------------- diagnostics ---
@@ -298,6 +352,13 @@ class Store {
     this.go('settings');
     this.showChecks++;
     this.check();
+  }
+
+  async exportReport() {
+    if (this.report && this.report.place === null) return;
+    this.report = { progress: 0, place: null };
+    const place = await this.run(this.api.exportReport());
+    this.report = place ? { progress: 1, place } : null;
   }
 
   check() {

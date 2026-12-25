@@ -1,10 +1,12 @@
 <script lang="ts">
+  import Dialog from '../components/Dialog.svelte';
   import Icon from '../components/Icon.svelte';
   import Machine from '../components/Machine.svelte';
   import Picture from '../components/Picture.svelte';
   import Segments from '../components/Segments.svelte';
   import Slider from '../components/Slider.svelte';
   import Stepper from '../components/Stepper.svelte';
+  import { batches, OUTPUT_TRAY, PAPER_TRAY } from '../lib/batches';
   import { convertCopy, docKindCopy, errorCopy, fitCopy, paperCopy, paperMm, qualityCopy } from '../lib/copy';
   import { formatPages, parsePages } from '../lib/pageRange';
   import { app, isFinal } from '../lib/store.svelte';
@@ -42,23 +44,52 @@
   const margin = $derived(o.fit === 'fit' ? `${(5.6 / paper.h) * 100}% ${(2.8 / paper.w) * 100}% ${(2.8 / paper.h) * 100}%` : '0');
   const tone = $derived(`grayscale(1) brightness(${1 - o.darkness / 160}) contrast(${1 + o.darkness / 200})`);
 
-  async function print() {
-    if (!doc || !info || sending) return;
+  type Wanted = Parameters<typeof batches>[0];
+  /** Waits for the user's word when there is more paper than the machine holds. */
+  let large = $state<{ wanted: Wanted; sheets: number } | null>(null);
+  const every = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+
+  async function send(parts: Wanted) {
     sending = true;
-    const options = { ...$state.snapshot(app.options), pages: some ? picked.pages : [] };
-    const id = await app.run(app.api.startPrint({ path: info.path, title: info.title, options }));
-    sending = false;
-    if (id) sheet = false;
-  }
-  async function printAll() {
-    sending = true;
-    for (const d of ready) {
-      if (!d.info) continue;
-      const options = { ...$state.snapshot(app.options), pages: [] };
-      if (!(await app.run(app.api.startPrint({ path: d.info.path, title: d.info.title, options })))) break;
+    let sent = true;
+    for (const { path, title, pages, copies } of parts) {
+      const options = { ...$state.snapshot(app.options), pages, copies };
+      if (!(await app.run(app.api.startPrint({ path, title, options })))) {
+        sent = false;
+        break;
+      }
     }
     sending = false;
-    sheet = false;
+    if (sent) sheet = false;
+    return sent;
+  }
+  function start(wanted: Wanted) {
+    if (sending) return;
+    const sheets = wanted.reduce((n, w) => n + w.pages.length * w.copies, 0);
+    if (sheets > OUTPUT_TRAY) large = { wanted, sheets };
+    else void send(wanted);
+  }
+  const print = () => info && start([{ path: info.path, title: info.title, pages: chosen, copies: o.copies }]);
+  const printAll = () =>
+    start(ready.flatMap((d) => (d.info ? [{ path: d.info.path, title: d.info.title, pages: every(d.info.pages), copies: o.copies }] : [])));
+
+  function inPortions() {
+    if (!large) return;
+    const left = batches($state.snapshot(large.wanted));
+    app.batch = { left, total: left.length };
+    large = null;
+    void nextPortion();
+  }
+  async function nextPortion() {
+    const portion = app.batch?.left[0];
+    if (!app.batch || !portion || !(await send($state.snapshot(portion.parts)))) return;
+    app.batch.left.shift();
+    if (!app.batch.left.length) app.batch = null;
+  }
+  function atOnce() {
+    const wanted = large?.wanted;
+    large = null;
+    if (wanted) void send($state.snapshot(wanted));
   }
   let password = $state('');
   let reveal = $state(false);
@@ -67,8 +98,9 @@
     if (!doc || !password) return;
     app.unlock(doc, password);
     password = '';
-    reveal = false;
   }
+  const next = $derived(app.batch?.left[0]);
+  const nth = $derived(app.batch ? app.batch.total - app.batch.left.length : 0);
   const busy = $derived(app.shown && !isFinal(app.shown) && app.shown.kind === 'print');
 </script>
 
@@ -104,6 +136,16 @@
 {/snippet}
 
 {#snippet go()}
+  {#if app.batch}
+    <div class="portion" role="status">
+      <strong>分批列印：已送出 {nth} / {app.batch.total} 批</strong>
+      <span class="small">{busy ? '印完後拿走紙張，再印下一批。' : `拿走印好的紙張，紙匣補滿後繼續。下一批 ${next?.sheets} 張。`}</span>
+    </div>
+    <button class="btn btn-go btn-big btn-wide" data-act="next-portion" disabled={sending || busy} onclick={nextPortion}>
+      <Icon name="print" />{busy ? '列印中' : `印第 ${nth + 1} 批`}
+    </button>
+    <button class="btn btn-line btn-wide" onclick={() => (app.batch = null)}>不印剩下的</button>
+  {:else}
   {#if ready.length > 1}
     <button class="btn btn-line btn-wide" disabled={sending} onclick={printAll}>依序印出全部 {ready.length} 份文件</button>
   {/if}
@@ -111,6 +153,7 @@
     <Icon name="print" />
     {sending ? '送出中' : !info ? '列印' : `列印${busy ? '下一份　' : ' '}${chosen.length} 頁${o.copies > 1 ? ` × ${o.copies} 份` : ''}`}
   </button>
+  {/if}
 {/snippet}
 
 {#if !doc}
@@ -132,30 +175,19 @@
           </li>
         {/each}
       </ul>
+      <button class="btn btn-line clear" data-act="clear-docs" onclick={() => app.clearDocs()}><Icon name="trash" size={20} />清空</button>
     </header>
 
     <section class="view">
-      {#if doc.state === 'opening'}
+      {#if doc.asking}
+        <div class="desk"><div class="paper blank"><Icon name="lock" size={56} /></div></div>
+      {:else if doc.state === 'opening'}
         <div class="wait" role="status">
           <div class="mill" aria-hidden="true"><i></i><i></i><i></i></div>
           <h2>正在開啟文件</h2>
           <p class="muted">{convertCopy(seconds)}</p>
           <button class="btn btn-line" onclick={() => app.close(doc)}>取消</button>
         </div>
-      {:else if doc.state === 'locked'}
-        <form class="wait lock" onsubmit={unlock}>
-          <Icon name="lock" size={44} />
-          <h2>這份 PDF 有密碼</h2>
-          <p class={{ muted: !doc.wrongPassword, err: doc.wrongPassword }} role={doc.wrongPassword ? 'alert' : undefined}>
-            {doc.wrongPassword ? '密碼不對，請再試一次。注意大小寫。' : '輸入開啟文件的密碼。密碼只用來打開這份文件，不會儲存。'}
-          </p>
-          <div class="secret">
-            <!-- svelte-ignore a11y_autofocus -->
-            <input class="input" type={reveal ? 'text' : 'password'} aria-label="PDF 密碼" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus bind:value={password} />
-            <button class="btn btn-line" type="button" aria-pressed={reveal} onclick={() => (reveal = !reveal)}>{reveal ? '隱藏' : '顯示'}</button>
-          </div>
-          <button class="btn btn-go btn-big btn-wide" data-act="unlock" disabled={!password}>開啟</button>
-        </form>
       {:else if doc.state === 'failed' && doc.error}
         <div class="wait" role="alert">
           <Icon name="warn" size={44} />
@@ -206,6 +238,39 @@
       <div class="foot">{@render go()}</div>
     </div>
   {/if}
+{/if}
+
+{#if doc?.asking}
+  <Dialog title="這份 PDF 有密碼" onclose={() => app.close(doc)}>
+    <form class="unlock" onsubmit={unlock}>
+      <p class="ellipsis name-of">{doc.name}</p>
+      <div class="secret">
+        <!-- svelte-ignore a11y_autofocus -->
+        <input class="input" type={reveal ? 'text' : 'password'} aria-label="PDF 密碼" placeholder="密碼" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus readonly={doc.state === 'opening'} bind:value={password} />
+        <button class="btn btn-line" type="button" aria-pressed={reveal} onclick={() => (reveal = !reveal)}>{reveal ? '隱藏' : '顯示'}</button>
+      </div>
+      <p class={['small say', { muted: !doc.wrongPassword, err: doc.wrongPassword }]} role={doc.wrongPassword ? 'alert' : undefined}>
+        {doc.wrongPassword && doc.state === 'locked' ? '密碼不對，請再試一次。注意大小寫。' : '密碼只用來打開這份文件，不會儲存。'}
+      </p>
+      <div class="acts two">
+        <button class="btn btn-line btn-big" type="button" onclick={() => app.close(doc)}>取消</button>
+        <button class="btn btn-go btn-big" data-act="unlock" disabled={!password || doc.state === 'opening'}>{doc.state === 'opening' ? '開啟中' : '開啟'}</button>
+      </div>
+    </form>
+  </Dialog>
+{/if}
+
+{#if large}
+  <Dialog title="這次要印 {large.sheets} 張" onclose={() => (large = null)}>
+    <p>
+      出紙匣一次只放得下約 {OUTPUT_TRAY} 張，再多會掉落或卡住。{large.sheets > PAPER_TRAY ? `紙匣也只裝得下 ${PAPER_TRAY} 張，中途需要補紙。` : ''}
+    </p>
+    <div class="acts">
+      <button class="btn btn-go btn-big" data-act="portions" onclick={inPortions}>分 {batches(large.wanted).length} 批印（建議）</button>
+      <button class="btn btn-line btn-big" data-act="at-once" onclick={atOnce}>一次印完，我會在旁邊拿紙</button>
+      <button class="btn btn-line btn-big" onclick={() => (large = null)}>先不要印</button>
+    </div>
+  </Dialog>
 {/if}
 
 <style>
@@ -338,20 +403,46 @@
   .wait .btn {
     margin-top: var(--s3);
   }
-  .lock {
-    width: min(100%, 380px);
+  .blank {
+    aspect-ratio: 210 / 297;
+    --ratio: 0.707;
+    display: grid;
+    place-items: center;
+    color: #9aa3a0;
+  }
+  .unlock {
+    display: grid;
+    gap: var(--s2);
+  }
+  .name-of {
+    color: var(--ink-2);
   }
   .secret {
     display: flex;
     gap: var(--s2);
-    width: 100%;
-    margin-top: var(--s3);
   }
-  .lock .btn-line {
-    margin: 0;
+  .secret .input {
+    flex: 1;
+    min-width: 0;
   }
-  .wait.lock :global(> svg) {
-    color: var(--go-text);
+  /* Two lines, so that the window keeps its size whatever it says. */
+  .say {
+    min-height: 2.9em;
+  }
+  .two {
+    grid-template-columns: 1fr 1fr;
+  }
+  .clear {
+    flex: none;
+    margin-left: auto;
+    padding: 0 var(--s3);
+  }
+  .portion {
+    display: grid;
+    gap: 2px;
+    padding: var(--s3) var(--s4);
+    border-radius: 12px;
+    background: var(--amber-soft);
   }
   /* loose sheets settle into one stack: a document being laid out page by page */
   .mill {
@@ -457,6 +548,10 @@
       gap: 0;
       width: var(--tap);
       padding: 0;
+    }
+    .clear {
+      gap: 4px;
+      padding: 0 var(--s2);
     }
     .view {
       padding: 0 var(--s4) var(--s3);

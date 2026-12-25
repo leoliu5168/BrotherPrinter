@@ -5,6 +5,7 @@ use jpeg_decoder::PixelFormat;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub struct Pages {
@@ -47,18 +48,26 @@ impl Pages {
         Ok(page.clone())
     }
 
-    /// Copies at a resolution the printer can use: a page scanned at 1200 dpi would take hundreds
-    /// of megabytes to decode, for detail that never reaches the paper. They live as long as the
-    /// second value.
+    /// The job's own files, so that the user may clear the list while it prints: a second name for
+    /// the same data where the disk can do that. A page above what the printer can use is halved,
+    /// for it would take hundreds of megabytes to decode. They live as long as the second value.
     pub async fn for_printing(&self, pages: Vec<ScannedPage>) -> Result<(Vec<ScannedPage>, Vec<Copy>)> {
         let (mut out, mut copies) = (Vec::with_capacity(pages.len()), Vec::new());
         for page in pages {
+            static NTH: AtomicU64 = AtomicU64::new(0);
+            let copy = Copy(page.path.with_extension(format!("print{}.jpg", NTH.fetch_add(1, Ordering::Relaxed))));
+            let (from, to) = (page.path.clone(), copy.0.clone());
             if page.dpi <= PRINT_DPI {
-                out.push(page);
+                let made = crate::blocking(move || {
+                    std::fs::hard_link(&from, &to)
+                        .or_else(|_| std::fs::copy(&from, &to).map(|_| ()))
+                        .map_err(|e| file_error(&from, &e))
+                });
+                made.await?;
+                out.push(ScannedPage { path: copy.0.clone(), ..page });
+                copies.push(copy);
                 continue;
             }
-            let copy = Copy(page.path.with_extension("print.jpg"));
-            let (from, to) = (page.path.clone(), copy.0.clone());
             crate::blocking(move || halve(&from, &to)).await?;
             out.push(ScannedPage {
                 path: copy.0.clone(),
@@ -418,11 +427,16 @@ mod tests {
         let dir = temp("halve");
         let path = sample(&dir);
         rotate_clockwise(&path).unwrap();
-        let fine = ScannedPage { id: "a".into(), path, width: 20, height: 40, dpi: 1200 };
-        let normal = ScannedPage { id: "b".into(), path: dir.join("other.jpg"), width: 1, height: 1, dpi: 600 };
+        let fine = ScannedPage { id: "a".into(), path, width: 20, height: 40, dpi: 1200, bytes: 1 };
+        let normal = ScannedPage { id: "b".into(), path: dir.join("other.jpg"), width: 1, height: 1, dpi: 600, bytes: 1 };
+        std::fs::write(&normal.path, b"page").unwrap();
         let pages = Pages::new(dir.join("unused"));
         let (out, copies) = pages.for_printing(vec![fine.clone(), normal.clone()]).await.unwrap();
-        assert_eq!(out[1], normal);
+        // The user clears the list while it prints: the job still has its page.
+        std::fs::remove_file(&normal.path).unwrap();
+        assert_eq!(std::fs::read(&out[1].path).unwrap(), b"page");
+        // A second job with the same page must not take it away from the first.
+        assert_ne!(pages.for_printing(vec![fine.clone()]).await.unwrap().0[0].path, out[0].path);
         assert_eq!((out[0].width, out[0].height, out[0].dpi), (10, 20, 600));
         let (w, h, px) = open(&thumbnail(&out[0].path, 100).unwrap());
         assert_eq!((w, h), (10, 20));

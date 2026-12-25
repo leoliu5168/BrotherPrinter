@@ -140,9 +140,12 @@ export interface ScannedPage {
   width: number;
   height: number;
   dpi: number;
+  bytes: number;
 }
 
-export type ExportFormat = 'pdf' | 'jpg' | 'png';
+export type ExportFormat = 'pdf' | 'pdfSmall' | 'jpg' | 'png';
+/** What the user can pick; the small PDF is our own choice when a file is to be sent. */
+export type SaveFormat = Exclude<ExportFormat, 'pdfSmall'>;
 
 export interface CopyRequest {
   copies: number;

@@ -1,17 +1,19 @@
 <script lang="ts">
+  import Dialog from '../components/Dialog.svelte';
   import Icon from '../components/Icon.svelte';
   import Machine from '../components/Machine.svelte';
   import Picture from '../components/Picture.svelte';
   import Segments from '../components/Segments.svelte';
-  import { dpiCopy, exportCopy, MAX_PNG_DPI, MAX_TEXT_DPI, paperCopy, phaseCopy, scanColorCopy, statusCopy, waitCopy } from '../lib/copy';
+  import { SCAN_MAX, SCAN_REMIND } from '../lib/batches';
+  import { dpiCopy, exportCopy, fileSize, MAX_PNG_DPI, MAX_TEXT_DPI, paperCopy, phaseCopy, scanColorCopy, statusCopy, waitCopy } from '../lib/copy';
   import { activityOf, describe } from '../lib/machine';
   import { app, defaultOptions, isFinal } from '../lib/store.svelte';
-  import type { ExportFormat, PaperSize, ScanColor, ScannedPage } from '../lib/types';
+  import type { SaveFormat, PaperSize, ScanColor, ScannedPage } from '../lib/types';
 
   let color = $state<ScanColor>('color');
   let dpi = $state(300);
   let paper = $state<PaperSize>('a4');
-  let format = $state<ExportFormat>('pdf');
+  let format = $state<SaveFormat>('pdf');
   let working = $state('');
 
   const job = $derived(app.shown?.kind === 'scan' ? app.shown : null);
@@ -30,7 +32,34 @@
     if (!formats.some(([value]) => value === format)) format = 'pdf';
   });
 
-  const scan = () => ((app.askedDpi = dpi), app.run(app.api.startScan({ dpi, color, paper, brightness: 50, contrast: 50, route: 'auto' })));
+  /** clear: pages would be lost. full: time to save. */
+  let ask = $state<'clear' | 'full' | null>(null);
+  let reminded = $state(0);
+  function scan() {
+    // Asked once per hundred pages; at the limit there is no way around it.
+    if (pages.length >= SCAN_MAX || (pages.length >= SCAN_REMIND && reminded < SCAN_REMIND)) {
+      reminded = SCAN_REMIND;
+      ask = 'full';
+    } else void begin();
+  }
+  function clear() {
+    if (app.unsaved) ask = 'clear';
+    else void wipe();
+  }
+  async function wipe() {
+    ask = null;
+    reminded = 0;
+    await app.clearPages();
+  }
+  async function saveAndClear() {
+    await save();
+    if (!app.unsaved) await wipe();
+  }
+  const begin = () => ((app.askedDpi = dpi), app.run(app.api.startScan({ dpi, color, paper, brightness: 50, contrast: 50, route: 'auto' })));
+  const size = $derived(pages.reduce((n, p) => n + p.bytes, 0));
+  /** Messengers and mail take about this much. */
+  const SENDABLE = 20e6;
+  const tooLarge = $derived(format === 'pdf' && size > SENDABLE);
   const name = () => {
     const d = new Date();
     const two = (n: number) => String(n).padStart(2, '0');
@@ -44,9 +73,12 @@
   const save = () =>
     busy('save', async () => {
       const place = await app.run(app.api.saveScan(ids, format, name()));
-      if (place) app.tell(`已存到 ${place}`);
+      if (!place) return;
+      ids.forEach((id) => app.kept.add(id));
+      app.tell(`已存到 ${place}`, null, true);
     });
-  const share = () => busy('share', () => app.run(app.api.shareScan(ids, format, name())));
+  /** What is saved stays as it was scanned; what is sent has to get through. */
+  const share = () => busy('share', () => app.run(app.api.shareScan(ids, tooLarge ? 'pdfSmall' : format, name())));
   const print = () => app.run(app.api.printScanned(ids, defaultOptions()));
 
   async function rotate(p: ScannedPage) {
@@ -54,6 +86,7 @@
     if (!turned) return;
     const at = app.pages.findIndex((x) => x.id === p.id);
     if (at >= 0) app.pages[at] = turned;
+    app.kept.delete(p.id);
     app.revision.set(p.id, (app.revision.get(p.id) ?? 0) + 1);
   }
   function move(at: number, by: number) {
@@ -133,18 +166,44 @@
         <Icon name="scan" />{running ? '掃描中' : pages.length ? '再掃一頁' : '開始掃描'}
       </button>
       {#if pages.length}
-        <Segments label="存成" options={formats.map(([value, title]) => ({ value: value as ExportFormat, title }))} bind:value={format} />
+        <Segments label="存成" options={formats.map(([value, title]) => ({ value: value as SaveFormat, title }))} bind:value={format} />
+        <p class="small muted">
+          {#if format === 'png'}不失真，檔案很大{:else}約 {fileSize(size)}{app.android && tooLarge ? '，分享時會自動縮小' : ''}{/if}
+        </p>
         <div class="pair">
           <button class="btn btn-go btn-big" data-act="save-scan" disabled={!!working} onclick={save}><Icon name="save" />{working === 'save' ? '存檔中' : `儲存 ${pages.length} 頁`}</button>
           {#if app.android}<button class="btn btn-line btn-big" aria-label="分享" disabled={!!working} onclick={share}><Icon name="share" /></button>{/if}
           <button class="btn btn-line btn-big" aria-label="直接列印" onclick={print}><Icon name="print" /></button>
         </div>
+        <button class="btn btn-line btn-wide" data-act="clear-pages" disabled={!!working} onclick={clear}><Icon name="trash" size={20} />清空 {pages.length} 頁</button>
       {/if}
     </div>
   </aside>
 </div>
 
+{#if ask}
+  <Dialog title={ask === 'clear' ? `還有 ${app.unsaved} 頁沒儲存` : `已經掃描 ${pages.length} 頁`} onclose={() => (ask = null)}>
+    <p>
+      {#if ask === 'clear'}清空後就找不回來了，要先存檔嗎？
+      {:else if pages.length >= SCAN_MAX}一份最多 {SCAN_MAX} 頁。請先存檔並清空，再繼續掃描下一份。
+      {:else}建議先存檔並清空，避免手機或電腦空間不足。一份最多 {SCAN_MAX} 頁。{/if}
+    </p>
+    <div class="acts">
+      <button class="btn btn-go btn-big" data-act="save-clear" disabled={!!working} onclick={saveAndClear}>{working ? '存檔中' : `存成 ${exportCopy[format]} 並清空`}</button>
+      {#if ask === 'clear'}
+        <button class="btn btn-line btn-big danger" data-act="wipe" onclick={wipe}>不存，直接清空</button>
+      {:else if pages.length < SCAN_MAX}
+        <button class="btn btn-line btn-big" data-act="go-on" onclick={() => ((ask = null), begin())}>繼續掃描</button>
+      {/if}
+      <button class="btn btn-line btn-big" onclick={() => (ask = null)}>取消</button>
+    </div>
+  </Dialog>
+{/if}
+
 <style>
+  .danger {
+    color: var(--red-text);
+  }
   .split {
     height: 100%;
     display: grid;

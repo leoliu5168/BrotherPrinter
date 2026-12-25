@@ -43,6 +43,7 @@ pub fn all() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         rotate_page,
         delete_page,
         save_scan,
+        close_documents,
         share_scan,
         start_diagnostics,
         apply_fix,
@@ -52,6 +53,7 @@ pub fn all() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         print_service_enabled,
         open_print_service_settings,
         export_report,
+        open_saved,
         ui_ready,
     ]
 }
@@ -158,6 +160,18 @@ async fn pick_files(app: AppHandle) -> Result<Vec<PathBuf>> {
 async fn document_info(shell: State<'_, Shell>, path: PathBuf, password: Option<String>) -> Result<DocumentInfo> {
     shell.allowed.check(&path)?;
     shell.engine.document_info(&path, password.as_deref()).await
+}
+
+/// The user has put these documents away. A job may still need them; then they go at the next start.
+#[tauri::command]
+async fn close_documents(shell: State<'_, Shell>, paths: Vec<PathBuf>) -> Result<()> {
+    if !shell.working.load(std::sync::atomic::Ordering::Relaxed) {
+        // Our own files are in a folder next to the plugin's.
+        if let Some(cache) = shell.cache.parent() {
+            paths.iter().for_each(|path| files::drop_copy(cache, path));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -288,6 +302,11 @@ async fn open_print_service_settings(app: AppHandle) -> Result<()> {
 #[tauri::command]
 async fn export_report(app: AppHandle) -> Result<Option<String>> {
     system::export_report(&app).await
+}
+
+#[tauri::command]
+async fn open_saved(app: AppHandle) -> Result<()> {
+    system::open_saved(&app).await
 }
 
 #[tauri::command]

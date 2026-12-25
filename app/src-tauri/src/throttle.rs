@@ -75,7 +75,7 @@ mod tests {
     }
 
     fn page() -> ScannedPage {
-        ScannedPage { id: "p".into(), path: "p.jpg".into(), width: 1, height: 1, dpi: 300 }
+        ScannedPage { id: "p".into(), path: "p.jpg".into(), width: 1, height: 1, dpi: 300, bytes: 1 }
     }
 
     #[test]
